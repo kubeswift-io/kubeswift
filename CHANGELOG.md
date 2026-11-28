@@ -6,6 +6,19 @@ All notable changes to KubeSwift are documented here.
 
 ## [Unreleased]
 
+## [v0.29.0] — 2026-11-28
+
+Golden images published from inside the cluster, and shared memory between clones of one snapshot. A new SwiftImagePublish request publishes a CSI snapshot, a full-state oci snapshot, an existing SwiftImage or a stopped guest's root disk to an OCI registry as a signed golden image, optionally creating a SwiftImage pinned to the pushed digest. `cloneFromSnapshot.memoryRestoreMode: copyonwrite` lets clones of one snapshot on a node share every memory page none of them has written.
+
+### Upgrade
+
+- **CRDs changed: apply `crds/` before `helm upgrade`.** New: `swiftimagepublishes` (22 CRDs). Additive: `swiftguests` and `swiftguestpools` (`cloneFromSnapshot.memoryRestoreMode`). The controller watches SwiftImagePublish from startup, so it does not start until the new CRD exists.
+- **No chart values changed.** The only template change is the controller's ClusterRole, which gains `swiftimagepublishes` and `swiftimagepublishes/status`. New controller flag `--max-concurrent-image-publishes` (default 2).
+- The guest controller now honors the annotation `image.kubeswift.io/publish-hold`, set only by a SwiftImagePublish reading that guest's disk: while it is set, no launcher is started for the guest (event `LauncherHeldByImagePublish`). Nothing sets it unless a request names the guest.
+- snapshot-s3 and snapshot-oras downloads write each file beside its final name (`.kubeswift-part-*`) and rename it into place; part files older than 6 h are removed on the next download into that directory.
+- Chart default `ui.image.tag` stays `v0.14.0`. Images: the same eleven.
+- No launcher restarts: running guests, sandboxes and warm slots keep their launcher. Only clone launchers created after the upgrade can use `copyonwrite`.
+
 ### Added
 
 - Golden images published from the cluster (#703 phase 3): new CRD **SwiftImagePublish** (`sip`, 22 CRDs) publishes a Ready `csi-volume-snapshot` SwiftSnapshot's root disk (through a temporary PVC), a full-state `oci` SwiftSnapshot's disk artifact (copied registry to registry with new annotations, `snapshot-oras --mode=copy-image`; the source is verified when its location has a verify key), a Ready SwiftImage (`source.imageRef`: copied from its digest when pulled by digest, else read from its prepared PVC), or a stopped SwiftGuest's root disk (`source.guestRef`, read in place while the request holds the guest against restarts: annotation `image.kubeswift.io/publish-hold`, event `LauncherHeldByImagePublish`) to an OCI registry in the golden-image format, with a hardened `snapshot-oras --mode=upload-image` Job (non-root, no capabilities, read-only root, no token, no host path, 6 h deadline; at most `--max-concurrent-image-publishes`, default 2, at once). The destination is a storage location (`<repository>/<namespace>/images/<image>` for a cluster location) or an explicit repository; Secrets only from the request's namespace. Signed when the destination has a signing key (required), with provenance annotations on the manifest and signed into the signature as claims. Tags do not move (`TagInUse`) unless `destination.overwriteTag`. `createImage` makes a SwiftImage pinned to the pushed digest. One-shot: spec immutable, deleting it keeps the image. `snapshot-oras --mode=upload-image` gains `--annotation` and `--immutable-tag`, and a new `--mode=copy-image`. `swiftctl image publish` takes in-cluster sources (`--from-snapshot`, `--from-guest`, `--from-image`) and creates the request (`--wait` follows it); the gateway catalog lists `swiftimagepublishes`. Guide: [docs/registry/golden-images.md](docs/registry/golden-images.md#publish-from-the-cluster--swiftimagepublish).
