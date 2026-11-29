@@ -6,20 +6,31 @@ All notable changes to KubeSwift are documented here.
 
 ## [Unreleased]
 
+## [v0.30.0] — 2026-11-29
+
+Cloud Hypervisor v55.0. Launchers started after the upgrade run v55.0, which needs host kernel 6.8 or later. A live migration whose peer stops responding now fails after about two minutes instead of hanging, and guest timers behave after a restore. Memory snapshots taken on v54 restore and clone on v55.
+
 ### Upgrade
 
 - **Host kernel 6.8 or later is now required** on every node that runs launchers: Cloud Hypervisor v55 raised its floor to Linux 6.8. Ubuntu 22.04 on its GA kernel (5.15) is no longer supported; Ubuntu 24.04 (6.8) is. Upgrade node kernels before the chart.
-- Running guests, sandboxes and warm slots keep their launcher and so stay on Cloud Hypervisor v54.0 until their launcher pod is recreated (stop and start, offline migration, slot recycle). Live migration keeps the source's launcher image, as before.
+- **No CRD changed.** Applying `crds/` is harmless but not needed.
+- **No chart values or templates changed** except the default `ui.image.tag`, now `v0.15.0`. Images: the same eleven.
+- No launcher restarts: running guests, sandboxes and warm slots keep their launcher and so stay on Cloud Hypervisor v54.0 until their launcher pod is recreated (stop and start, offline migration, slot recycle). Live migration keeps the source's launcher image, as before.
 - Memory snapshots taken on v54 restore and clone on v55 (`ondemand` and `copyonwrite`). The controller now records and expects `v55.0` for new snapshots; it still refuses only a snapshot from a newer Cloud Hypervisor than its own.
 
 ### Fixed
 
-- A live migration's destination launcher now records `kubeswift.io/guest-hypervisor-version`, so a snapshot of a migrated guest records the hypervisor version that captured it (it recorded none).
+- A live migration's destination launcher now records `kubeswift.io/guest-hypervisor-version`, so a snapshot of a migrated guest records the hypervisor version that captured it (it recorded none) (#1019).
 
 ### Changed
 
-- Cloud Hypervisor **v55.0** in the swiftletd image (was v54.0). Nothing KubeSwift emits changed; v54's explicit settings (`nested=on`, virtio-net offloads, `image_type=raw`) are kept. A live migration whose peer stops responding now fails after about two minutes instead of hanging; late guest timers and RCU stall warnings after a restore are fixed upstream. Legacy VFIO, which GPU passthrough uses, is deprecated upstream but still supported; iommufd still needs `vfio_p2p_dma=off` on a 6.8 host. CLOUDHV.fd stays `ch-13b4963ec4`. The controller's expected hypervisor version (`clonecommon.CloudHypervisorVersion`) moves to `v55.0` with it.
-- Chart default `ui.image.tag` is now `v0.15.0` (kubeswift-ui: Image Publish form and Publish on the snapshot and image drawers; the Image Publish view needs this release's gateway, v0.29.0 or later).
+- Cloud Hypervisor **v55.0** in the swiftletd image (was v54.0) (#1018). Nothing KubeSwift emits changed; v54's explicit settings (`nested=on`, virtio-net offloads, `image_type=raw`) are kept. Late guest timers and RCU stall warnings after a restore are fixed upstream. Legacy VFIO, which GPU passthrough uses, is deprecated upstream but still supported; iommufd still needs `vfio_p2p_dma=off` on a 6.8 host. CLOUDHV.fd stays `ch-13b4963ec4`. The controller's expected hypervisor version (`clonecommon.CloudHypervisorVersion`) moves to `v55.0` with it.
+- Chart default `ui.image.tag` is now `v0.15.0` (#1017): kubeswift-ui adds the Image Publish form and Publish on the snapshot and image drawers. The Image Publish view needs a v0.29.0 or later gateway.
+
+### Docs
+
+- Host kernel 6.8+ in the operator checklists; node-runtime notes for v55 (#1018).
+- Explorer guide: Image Publish form and the Publish actions (#1016).
 
 ## [v0.29.0] — 2026-11-28
 
