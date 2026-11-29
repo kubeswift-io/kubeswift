@@ -44,7 +44,7 @@ regeneration automatically: once a `cloneFromSnapshot` clone reaches
 `GuestRunning`, the controller sends the agent a one-shot regenerate over
 vsock and reports the result on the clone's `CloneIdentityRegenerated`
 condition (`True`, or `False` with reason `GuestAgentUnreachable` if the agent
-is absent). The clone's own IP then lands in `status.network.primaryIP` via the
+does not answer). The clone's own IP then lands in `status.network.primaryIP` via the
 v0.4.3 restore lease-poller — no reboot, no operator action.
 
 ```yaml
@@ -74,9 +74,11 @@ systemctl is-active kubeswift-guest-agent   # -> active
 
 If a clone is created from a snapshot whose source did **not** have
 the agent running, the clone still works as a warm replica with the
-source's identity; KubeSwift surfaces the gap as a
-`CloneIdentityRegenerated=False` / `GuestAgentUnreachable` condition
-(later PR) rather than failing silently.
+source's identity and no IP of its own. KubeSwift surfaces the gap on
+`CloneIdentityRegenerated=False` rather than failing silently: reason
+`GuestAgentNotEnabled` when the source never set
+`spec.guestAgent.enabled`, `GuestAgentUnreachable` when it did but the
+agent did not answer.
 
 The remainder of this document describes the hypervisor-layer MAC
 rewrite (which the agent complements by setting the *guest-visible*

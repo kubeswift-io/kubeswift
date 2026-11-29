@@ -141,15 +141,46 @@ func TestEnsureCloneIdentityRegen_NoOpWhenNotAgentClone(t *testing.T) {
 		t.Error("must not set the condition for a non-clone")
 	}
 
-	// clone but agent not enabled (no AnnotationCloneAgentEnabled)
-	g2 := identityCloneGuest()
-	delete(g2.Annotations, AnnotationCloneAgentEnabled)
-	status2 := &swiftv1alpha1.SwiftGuestStatus{Phase: swiftv1alpha1.SwiftGuestPhaseRunning}
-	if _, err := r.ensureCloneIdentityRegen(context.Background(), g2, readyClonePod(nil), status2); err != nil {
+}
+
+// A clone of a source without the agent never re-DHCPs, so primaryIP stays
+// empty. That is documented, but status must say why rather than stay silent.
+func TestEnsureCloneIdentityRegen_GuestAgentNotEnabled(t *testing.T) {
+	g := identityCloneGuest()
+	delete(g.Annotations, AnnotationCloneAgentEnabled)
+	pod := readyClonePod(nil)
+	c := fake.NewClientBuilder().WithScheme(scheme.Scheme).WithObjects(g, pod).Build()
+	r := &SwiftGuestReconciler{Client: c, Scheme: scheme.Scheme}
+
+	// Not yet Running: nothing to report yet.
+	pending := &swiftv1alpha1.SwiftGuestStatus{Phase: swiftv1alpha1.SwiftGuestPhasePending}
+	if _, err := r.ensureCloneIdentityRegen(context.Background(), g, pod, pending); err != nil {
 		t.Fatal(err)
 	}
-	if findCondition(status2, ConditionCloneIdentityRegenerated) != nil {
-		t.Error("must not set the condition when the agent is not enabled")
+	if findCondition(pending, ConditionCloneIdentityRegenerated) != nil {
+		t.Error("must not set the condition before the clone is Running")
+	}
+
+	status := &swiftv1alpha1.SwiftGuestStatus{Phase: swiftv1alpha1.SwiftGuestPhaseRunning}
+	rq, err := r.ensureCloneIdentityRegen(context.Background(), g, pod, status)
+	if err != nil || rq != 0 {
+		t.Fatalf("expected terminal no-requeue, got rq=%v err=%v", rq, err)
+	}
+	cond := findCondition(status, ConditionCloneIdentityRegenerated)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != ReasonGuestAgentNotEnabled {
+		t.Fatalf("expected CloneIdentityRegenerated=False/GuestAgentNotEnabled, got %+v", cond)
+	}
+	if !strings.Contains(cond.Message, "no IP of its own") {
+		t.Errorf("message should explain the missing IP, got %q", cond.Message)
+	}
+
+	// No identity action may be stamped: there is no agent to answer it.
+	var got corev1.Pod
+	if err := c.Get(context.Background(), types.NamespacedName{Name: "clone-a", Namespace: "default"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := got.Annotations[identityActionKey]; ok {
+		t.Errorf("identity action must not be stamped without an agent: %v", got.Annotations)
 	}
 }
 
