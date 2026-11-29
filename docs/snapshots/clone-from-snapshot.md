@@ -156,7 +156,7 @@ in the source's captured RAM and resumes in every clone. Once a clone reaches
 keys / hostname), sets the per-clone guest-visible MAC, and re-DHCPs — **all
 without a reboot**. The result is reported on the clone's
 `CloneIdentityRegenerated` condition (`True`, or `False` with reason
-`GuestAgentUnreachable` if the agent is absent), and each clone's own IP lands in
+`GuestAgentUnreachable` if the agent does not answer), and each clone's own IP lands in
 `status.network.primaryIP` via the restore lease-poller.
 
 Cluster-validated (2026-06-16): a 2-clone fan-out from one snapshot came up with
@@ -171,7 +171,8 @@ both different from the source's `.11`) — no reboot.
 
 **Without the agent** (no `guestAgent.enabled`, or a stock image), the clone keeps
 the source's guest-visible identity and `status.network.primaryIP` stays empty —
-a warm, read-mostly replica. The legacy `kubeswift.clone=true` bootcmd path is
+a warm, read-mostly replica. The clone's `CloneIdentityRegenerated` condition says
+so: `False` with reason `GuestAgentNotEnabled`. The legacy `kubeswift.clone=true` bootcmd path is
 kept as a fallback but **does not complete on CH v52** (the reboot hangs); install
 the agent to get independently-addressable clones.
 
@@ -230,10 +231,10 @@ kubectl get swiftguest -l swift.kubeswift.io/pool-name=clone-pool -o wide -w
 | Guest `Failed`, *"requires spec.cloneFromSnapshot.targetNode"* | Tier C clone without a target node. In a pool the controller assigns it; a standalone clone must set it. |
 | Guest stuck `Pending`, *"waiting for SwiftSnapshot … to be Ready"* | The snapshot is still Capturing/Uploading. |
 | Guest stuck `Pending`, download Job present | The Tier C download is in progress (or `ImagePullBackOff` / `snapshot-s3 image not configured`). |
-| All clones share hostname/machine-id | The source isn't agent-enabled. Set `spec.guestAgent.enabled: true` on the source + install the agent (see the in-guest agent section above); the controller then regenerates identity in place. Check the clone's `CloneIdentityRegenerated` condition — `False/GuestAgentUnreachable` means the agent isn't running in the snapshot. |
+| All clones share hostname/machine-id | The source isn't agent-enabled. Set `spec.guestAgent.enabled: true` on the source + install the agent (see the in-guest agent section above); the controller then regenerates identity in place. Check the clone's `CloneIdentityRegenerated` condition — `False/GuestAgentNotEnabled` means the source didn't set `spec.guestAgent.enabled`; `False/GuestAgentUnreachable` means it did, but the agent isn't running in the snapshot. |
 | Guest `Failed`, *"memoryRestoreMode copyonwrite … cannot back guest RAM with hugepages"* | `copyonwrite` needs a class without hugepages; use the default `ondemand` otherwise. |
 | SwiftMigration `Failed`, *"restored with … copyonwrite and cannot be live-migrated"* | Use `mode: offline`, or restart the guest so it runs from its disk. |
-| Clone is `Running` but `status.network.primaryIP` is empty | With the agent, the clone re-DHCPs and the IP appears automatically. If empty, the agent is absent (`CloneIdentityRegenerated=False/GuestAgentUnreachable`) — the guest kept the source's cached lease and never re-ran DHCP. Install the agent. (The lease poller stays alive for restore guests, v0.4.3+, so the IP lands as soon as the agent's `dhclient` runs.) |
+| Clone is `Running` but `status.network.primaryIP` is empty | With the agent, the clone re-DHCPs and the IP appears automatically. If empty, check `CloneIdentityRegenerated`: `False/GuestAgentNotEnabled` (source didn't opt in) or `False/GuestAgentUnreachable` (agent not running in the snapshot) — either way the guest kept the source's cached lease and never re-ran DHCP. Enable and install the agent on the source, then take a new snapshot. (The lease poller stays alive for restore guests, v0.4.3+, so the IP lands as soon as the agent's `dhclient` runs.) |
 
 ## Cluster walkthrough
 

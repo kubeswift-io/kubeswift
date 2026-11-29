@@ -578,14 +578,20 @@ func SetDataDisksReadyCondition(status *swiftv1alpha1.SwiftGuestStatus, ok bool,
 	setCondition(status, cond)
 }
 
-// ConditionCloneIdentityRegenerated is set on a cloneFromSnapshot guest whose
-// source opted into the in-guest identity agent: True once the agent has
+// ConditionCloneIdentityRegenerated is set on a running cloneFromSnapshot
+// guest: True once the source's in-guest identity agent has
 // regenerated the clone's identity in place (machine-id / SSH keys / hostname /
 // MAC + re-DHCP), False with reason GuestAgentUnreachable when the agent does
 // not answer (the clone still runs as a warm replica sharing the source's
-// identity — a loud, never-silent fallback). Absent when the guest is not an
-// agent-enabled clone.
+// identity — a loud, never-silent fallback), and False with reason
+// GuestAgentNotEnabled when the source never opted into the agent (the clone
+// keeps the source's identity and cached lease, so it has no IP of its own).
+// Absent when the guest is not a cloneFromSnapshot clone.
 const ConditionCloneIdentityRegenerated = "CloneIdentityRegenerated"
+
+// ReasonGuestAgentNotEnabled is the CloneIdentityRegenerated=False reason for a
+// clone whose source did not set spec.guestAgent.enabled.
+const ReasonGuestAgentNotEnabled = "GuestAgentNotEnabled"
 
 // SetCloneIdentityRegeneratedCondition sets CloneIdentityRegenerated.
 func SetCloneIdentityRegeneratedCondition(status *swiftv1alpha1.SwiftGuestStatus, ok bool, reason, message string) {

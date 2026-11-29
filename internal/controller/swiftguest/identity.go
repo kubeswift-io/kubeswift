@@ -48,7 +48,9 @@ func cloneIdentityActionID(guest *swiftv1alpha1.SwiftGuest) string {
 }
 
 // ensureCloneIdentityRegen drives the one-shot in-guest identity regeneration
-// for a cloneFromSnapshot guest whose SOURCE opted into the agent. It stamps the
+// for a cloneFromSnapshot guest whose SOURCE opted into the agent (a clone of an
+// agent-less source gets CloneIdentityRegenerated=False/GuestAgentNotEnabled
+// instead). It stamps the
 // identity-action on the launcher pod once the clone is Running, reads
 // swiftletd's status mirror, and maps it to the CloneIdentityRegenerated
 // condition. Returns a requeue delay while the action is in flight.
@@ -63,11 +65,21 @@ func (r *SwiftGuestReconciler) ensureCloneIdentityRegen(
 	pod *corev1.Pod,
 	status *swiftv1alpha1.SwiftGuestStatus,
 ) (time.Duration, error) {
-	// Only for an agent-enabled clone with a running launcher.
-	if !guest.UsesCloneFromSnapshot() || guest.Annotations[AnnotationCloneAgentEnabled] != "true" {
+	// Only for a clone with a running launcher.
+	if !guest.UsesCloneFromSnapshot() {
 		return 0, nil
 	}
 	if pod == nil || status.Phase != swiftv1alpha1.SwiftGuestPhaseRunning || !isLauncherReady(pod) {
+		return 0, nil
+	}
+	// The source had no agent: nothing regenerates the clone's identity or
+	// re-runs DHCP, so it keeps the source's identity and cached lease and never
+	// gets an IP of its own. Documented behaviour, but say so on status rather
+	// than leaving primaryIP empty with no reason.
+	if guest.Annotations[AnnotationCloneAgentEnabled] != "true" {
+		SetCloneIdentityRegeneratedCondition(status, false, ReasonGuestAgentNotEnabled,
+			"source guest did not set spec.guestAgent.enabled: the clone kept the source's "+
+				"identity and cached DHCP lease, so it has no IP of its own")
 		return 0, nil
 	}
 
