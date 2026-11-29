@@ -73,8 +73,10 @@ directly from **New**.
 
 Guided forms today:
 
-- **KubeSwift:** Guest Class, Guest Pool, Image, Kernel, Seed Profile, GPU
-  Profile, Sandbox, Sandbox Pool, Snapshot Schedule.
+- **KubeSwift:** Guest Class, Guest Pool, Image, Image Publish, Kernel, Seed
+  Profile, GPU Profile, Sandbox, Sandbox Pool, Snapshot Schedule. Image Publish
+  is create-only: a SwiftImagePublish cannot change once created, so Edit on its
+  row opens the YAML editor.
 - **Workloads:** Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob —
   a shared pod-template editor (containers, command/env, ports, probes, volumes,
   security context).
@@ -86,11 +88,15 @@ changes onto the loaded object, so fields it doesn't model survive the round
 trip. Both New and Edit submit through the same impersonated apply, so RBAC and
 the admission webhooks gate the write — a denial lands in the form's banner.
 
-**Snapshots and Restores are contextual**, not list-`New` actions — they operate
+**Snapshots, Restores and Publish are contextual**, not list-`New` actions — they operate
 *on* an object, the same as Migrate:
 
 - **Snapshot** — a button on a SwiftGuest's detail drawer.
 - **Restore** — a button on a SwiftSnapshot's detail drawer.
+- **Publish** — a button on a SwiftSnapshot's and a SwiftImage's detail drawer.
+  It opens the Image Publish form with that source; it is enabled for a Ready
+  `csi-volume-snapshot` or full-state `oci` snapshot and a Ready image. See
+  [golden images](../registry/golden-images.md#publish-from-the-cluster--swiftimagepublish).
 
 ## Secrets: create / rotate only
 
