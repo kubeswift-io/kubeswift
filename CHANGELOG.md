@@ -6,6 +6,10 @@ All notable changes to KubeSwift are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Chart default `ui.image.tag` is now `v0.15.0` (kubeswift-ui: Image Publish form and Publish on the snapshot and image drawers; the Image Publish view needs this release's gateway, v0.29.0 or later).
+
 ## [v0.29.0] — 2026-11-28
 
 Golden images published from inside the cluster, and shared memory between clones of one snapshot. A new SwiftImagePublish request publishes a CSI snapshot, a full-state oci snapshot, an existing SwiftImage or a stopped guest's root disk to an OCI registry as a signed golden image, optionally creating a SwiftImage pinned to the pushed digest. `cloneFromSnapshot.memoryRestoreMode: copyonwrite` lets clones of one snapshot on a node share every memory page none of them has written.
