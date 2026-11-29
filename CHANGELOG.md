@@ -6,8 +6,15 @@ All notable changes to KubeSwift are documented here.
 
 ## [Unreleased]
 
+### Upgrade
+
+- **Host kernel 6.8 or later is now required** on every node that runs launchers: Cloud Hypervisor v55 raised its floor to Linux 6.8. Ubuntu 22.04 on its GA kernel (5.15) is no longer supported; Ubuntu 24.04 (6.8) is. Upgrade node kernels before the chart.
+- Running guests, sandboxes and warm slots keep their launcher and so stay on Cloud Hypervisor v54.0 until their launcher pod is recreated (stop and start, offline migration, slot recycle). Live migration keeps the source's launcher image, as before.
+- Memory snapshots taken on v54 restore and clone on v55 (`ondemand` and `copyonwrite`). The controller now records and expects `v55.0` for new snapshots; it still refuses only a snapshot from a newer Cloud Hypervisor than its own.
+
 ### Changed
 
+- Cloud Hypervisor **v55.0** in the swiftletd image (was v54.0). Nothing KubeSwift emits changed; v54's explicit settings (`nested=on`, virtio-net offloads, `image_type=raw`) are kept. A live migration whose peer stops responding now fails after about two minutes instead of hanging; late guest timers and RCU stall warnings after a restore are fixed upstream. Legacy VFIO, which GPU passthrough uses, is deprecated upstream but still supported; iommufd still needs `vfio_p2p_dma=off` on a 6.8 host. CLOUDHV.fd stays `ch-13b4963ec4`. The controller's expected hypervisor version (`clonecommon.CloudHypervisorVersion`) moves to `v55.0` with it.
 - Chart default `ui.image.tag` is now `v0.15.0` (kubeswift-ui: Image Publish form and Publish on the snapshot and image drawers; the Image Publish view needs this release's gateway, v0.29.0 or later).
 
 ## [v0.29.0] — 2026-11-28

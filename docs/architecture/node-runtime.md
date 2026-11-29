@@ -74,14 +74,14 @@ The runtime directory is created under `KUBESWIFT_RUN_DIR` (default `/var/lib/ku
 
 ## Cloud Hypervisor requirements
 
-- **Version:** v54.0 since KubeSwift v0.21.0 (v53.0 before). CLI format: `--api-socket path=`, `--disk path=`, etc.
+- **Version:** v55.0 since KubeSwift v0.30.0 (v54.0 from v0.21.0, v53.0 before). Needs host kernel 6.8 or later. CLI format: `--api-socket path=`, `--disk path=`, etc.
 - **Binary:** Included in the swiftletd container image at `/usr/local/bin/cloud-hypervisor`, checksum-pinned in `images/swiftletd/Containerfile`
 - **Socket:** Unix socket only; no TCP binding
 
 ### Settings KubeSwift sets explicitly
 
 Cloud Hypervisor v54 changed two defaults. KubeSwift sets both explicitly, so
-guests behave as they did on v53:
+guests behave as they did on v53 (v55 keeps v54's defaults):
 
 - **Nested virtualization:** `--cpus ...,nested=on`. Guests see VMX/SVM and can
   use `/dev/kvm`, as on v53 (v54's default is off). A class or guest can turn it
@@ -104,12 +104,20 @@ the new version when its launcher pod is recreated (a stop and start, or an
 offline migration). Guests started on v53 therefore stay on v53 until then.
 Live-migrating a running guest onto a newer Cloud Hypervisor is not supported.
 
-v54 restores memory snapshots taken on v53 (including `cloneFromSnapshot`).
+v54 restores memory snapshots taken on v53, and v55 restores those taken on
+v54 (including `cloneFromSnapshot`, `ondemand` and `copyonwrite`). Live
+migration from a v54 to a v55 Cloud Hypervisor works at the hypervisor level,
+but KubeSwift still copies the source launcher for the destination, so a guest
+does not change version by migrating.
 
-### Known limitations (v54)
+v55 gives up a live migration whose peer stops responding (about two minutes)
+instead of waiting forever; KubeSwift's own migration deadlines still apply.
+
+### Known limitations (v55)
 
 - **Live migration between unlike CPUs:** v54 checks CPU features more
-  strictly and may refuse a migration between hosts whose CPUs differ.
+  strictly, and v55 more so on AMD; a migration between hosts whose CPUs
+  differ may be refused.
   Validated between hosts with identical CPUs only.
 - **Unaligned `direct=on` I/O** now fails instead of being emulated. Ubuntu
   24.04 and Windows Server 2025 guests were validated on the disk path
@@ -119,9 +127,10 @@ v54 restores memory snapshots taken on v53 (including `cloneFromSnapshot`).
   a memory snapshot does not reseed its RNG unless the source had `vmgenid`
   loaded (see [clone from snapshot](../snapshots/clone-from-snapshot.md#randomness-load-vmgenid-in-the-source)).
   Sandbox kernels do not include it; sandboxes are never restored.
-- **GPU:** passthrough uses legacy VFIO. v54's iommufd backend works only with
-  its new P2P BAR mapping turned off (`vfio_p2p_dma=off`); KubeSwift does not
-  use iommufd.
+- **GPU:** passthrough uses legacy VFIO, which v55 deprecates (still
+  supported). Its iommufd backend still fails to map a GPU's BARs on a 6.8 host
+  unless P2P BAR mapping is off (`vfio_p2p_dma=off`); KubeSwift does not use
+  iommufd yet.
 - **No hierarchical PCIe topology:** GPUs that need a PCIe root port per
   device (HGX SXM) still run on QEMU.
 

@@ -16,7 +16,7 @@ These are required on every KubeSwift worker node.
 
 | Item | Requirement | Verify |
 |------|-------------|--------|
-| Kernel | 5.15+ recommended (4.11+ minimum) | `uname -r` |
+| Kernel | 6.8+ (required by Cloud Hypervisor v55, KubeSwift v0.30.0+) | `uname -r` |
 | KVM modules | `kvm`, `kvm_intel` or `kvm_amd` loaded | `lsmod \| grep kvm` |
 | Hardware virtualization | Intel VT-x or AMD-V enabled in BIOS | `grep -Ec '(vmx\|svm)' /proc/cpuinfo` > 0 |
 | `/dev/kvm` | Present and accessible | `ls -la /dev/kvm` |
@@ -378,7 +378,7 @@ kubectl get swiftguest -A
 
 ### Base (all nodes)
 - [ ] Run `./scripts/kubeswift-preflight.sh` and resolve any FAIL
-- [ ] Kernel 5.15+ with KVM modules loaded
+- [ ] Kernel 6.8+ with KVM modules loaded
 - [ ] Hardware virtualization enabled (VT-x/AMD-V)
 - [ ] `/dev/kvm` present and accessible
 - [ ] Swap disabled
