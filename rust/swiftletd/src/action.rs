@@ -1756,7 +1756,7 @@ async fn dispatch_migration_receive(
             // source of its next migration: say what it supports. A receiver
             // reports no runtime at start (it has no VM then), so this is
             // the first time it can.
-            propagate_launcher_features(&client).await;
+            propagate_launcher_runtime(&client).await;
             // W16: flip SwiftGuest's GuestRunning condition to True on
             // the destination side. Without this, the controller's
             // Resuming-live handler waits indefinitely for a signal
@@ -2049,11 +2049,36 @@ async fn propagate_guest_ip_annotation(ip: &str) {
     }
 }
 
-/// Write this launcher's features (report::launcher_features) on its pod
-/// after a receive. Best-effort: without them the next migration uses the
-/// destination-kill cancel, as for any older launcher.
-async fn propagate_launcher_features(ch: &swift_ch_client::ApiClient) {
-    let features = crate::report::launcher_features(probe_ch_major(ch));
+/// The annotations a migration destination writes on its pod after a
+/// receive: its launcher features (report::launcher_features) and, when
+/// known, its Cloud Hypervisor version (report::HYPERVISOR_VERSION_ANNOTATION).
+/// A receiver skips the socket-ready report that writes both on a normal boot.
+fn post_receive_annotations(
+    version: Option<&swift_ch_client::VmmVersion>,
+) -> BTreeMap<&'static str, String> {
+    let major = version
+        .and_then(|v| v.major_minor())
+        .map(|(major, _)| major);
+    let mut annotations = BTreeMap::new();
+    annotations.insert(
+        crate::report::LAUNCHER_FEATURES_ANNOTATION,
+        crate::report::launcher_features(major),
+    );
+    if let Some(v) = version.filter(|v| !v.build_version.is_empty()) {
+        annotations.insert(
+            crate::report::HYPERVISOR_VERSION_ANNOTATION,
+            v.build_version.clone(),
+        );
+    }
+    annotations
+}
+
+/// Write this launcher's features and Cloud Hypervisor version on its pod
+/// after a receive. Best-effort: without the features the next migration uses
+/// the destination-kill cancel, as for any older launcher; without the version
+/// a snapshot of the migrated guest records none.
+async fn propagate_launcher_runtime(ch: &swift_ch_client::ApiClient) {
+    let annotations = post_receive_annotations(probe_ch_version(ch).as_ref());
     let (namespace, pod_name) = match (
         std::env::var("POD_NAMESPACE").ok(),
         std::env::var("POD_NAME").ok(),
@@ -2069,17 +2094,12 @@ async fn propagate_launcher_features(ch: &swift_ch_client::ApiClient) {
         }
     };
     let api: Api<k8s_openapi::api::core::v1::Pod> = Api::namespaced(client, &namespace);
-    let mut annotations = BTreeMap::new();
-    annotations.insert(
-        crate::report::LAUNCHER_FEATURES_ANNOTATION,
-        features.as_str(),
-    );
-    let patch = json!({"metadata": {"annotations": annotations}});
+    let patch = json!({"metadata": {"annotations": &annotations}});
     match api
         .patch(&pod_name, &PatchParams::default(), &Patch::Merge(&patch))
         .await
     {
-        Ok(_) => log::info!("launcher_features_reported features={}", features),
+        Ok(_) => log::info!("launcher_runtime_reported annotations={:?}", annotations),
         Err(e) => log::warn!("launcher_features_patch_failed: {}", e),
     }
 }
@@ -3789,6 +3809,34 @@ async fn handle_namespace(
 
 #[cfg(test)]
 mod tests {
+
+    fn ver(v: &str) -> swift_ch_client::VmmVersion {
+        serde_json::from_value(serde_json::json!({"build_version": v})).unwrap()
+    }
+
+    #[test]
+    fn post_receive_annotations_carry_hypervisor_version() {
+        let a = post_receive_annotations(Some(&ver("v55.0")));
+        assert_eq!(
+            a.get(crate::report::HYPERVISOR_VERSION_ANNOTATION)
+                .map(String::as_str),
+            Some("v55.0")
+        );
+        assert_eq!(
+            a.get(crate::report::LAUNCHER_FEATURES_ANNOTATION),
+            Some(&crate::report::launcher_features(Some(55)))
+        );
+    }
+
+    #[test]
+    fn post_receive_annotations_without_a_version() {
+        let a = post_receive_annotations(None);
+        assert!(!a.contains_key(crate::report::HYPERVISOR_VERSION_ANNOTATION));
+        assert_eq!(
+            a.get(crate::report::LAUNCHER_FEATURES_ANNOTATION),
+            Some(&crate::report::launcher_features(None))
+        );
+    }
 
     // A capture may only wipe one snapshot's own directory under the node's
     // snapshot root: the path is annotation-supplied and the root is shared by
