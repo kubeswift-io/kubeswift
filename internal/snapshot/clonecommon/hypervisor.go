@@ -9,7 +9,7 @@ import (
 // CloudHypervisorVersion is the Cloud Hypervisor the launcher image ships
 // (images/swiftletd/Containerfile CH_VERSION; a test keeps them equal). A
 // restore or clone boots a new launcher, so this is the version that restores.
-const CloudHypervisorVersion = "v54.0"
+const CloudHypervisorVersion = "v55.0"
 
 // HypervisorVersionRefusal says why a memory snapshot captured by Cloud
 // Hypervisor snapVersion cannot be restored by restoreVersion, or "" when it

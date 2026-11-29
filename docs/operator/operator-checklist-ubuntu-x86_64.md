@@ -9,7 +9,7 @@ Host-level prerequisites for running the current smoke-test implementation on Ub
 | Item | Requirement | Verify |
 |------|-------------|--------|
 | KVM support | Kernel modules `kvm`, `kvm_intel` (Intel) or `kvm_amd` (AMD) loaded | `lsmod \| grep kvm` |
-| Minimum kernel | 4.11+ (KVM); 5.6+ recommended for performance | `uname -r` |
+| Minimum kernel | 6.8+ (required by Cloud Hypervisor v55, KubeSwift v0.30.0+) | `uname -r` |
 | Hardware virtualization | Intel VT-x or AMD-V enabled in BIOS | `egrep -c '(vmx\|svm)' /proc/cpuinfo` > 0 |
 | `/dev/kvm` | Device node present and accessible | `ls -la /dev/kvm`; `test -r /dev/kvm` |
 
@@ -113,7 +113,7 @@ spec:
 | **NoCloud seed as directory** | swiftletd passes NoCloud directory path to CH; CH expects ISO/vfat. May fail on some CH builds; doc suggests adding ISO generation |
 | **Runtime intent disk path** | Intent uses `rootDisk.path` = `/var/lib/kubeswift/disks/root` (mount dir); import writes `image.raw`. CH expects a file path; if CH requires the full path (e.g. `.../disks/root/image.raw`), the intent may need adjustment |
 | **No nodeSelector/tolerations** | Guest pods can schedule on any node; no explicit "KVM-capable" node targeting |
-| **Cloud Hypervisor v54.0** | Containerfile pins CH v54.0; CLI format must match |
+| **Cloud Hypervisor v55.0** | Containerfile pins CH v55.0; CLI format must match |
 | **In-cluster Kubeconfig** | swiftletd assumes in-cluster config (service account) for status patching |
 | **Single launcher container** | No init container; swiftletd does all setup |
 | **Import Job uses curl** | No retries or checksum validation; assumes URL returns valid image |
