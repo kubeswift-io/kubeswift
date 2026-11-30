@@ -6,6 +6,24 @@ All notable changes to KubeSwift are documented here.
 
 ## [Unreleased]
 
+## [v0.30.1] — 2026-11-30
+
+A memory clone of a guest that never enabled the guest agent now says on its status why it has no IP of its own.
+
+### Upgrade
+
+- **No CRD changed.** Applying `crds/` is harmless but not needed.
+- **No chart values or templates changed.** Images: the same eleven; only the controller's behaviour changed.
+- No launcher restarts: running guests, sandboxes and warm slots keep their launcher pod.
+
+### Fixed
+
+- A `cloneFromSnapshot` guest whose source did not set `spec.guestAgent.enabled` keeps the source's identity and cached DHCP lease, so `status.network.primaryIP` stays empty. That was documented, but nothing on the clone said so. Once such a clone is Running it now reports `CloneIdentityRegenerated=False` with reason `GuestAgentNotEnabled` and a message explaining the missing IP (#1022).
+
+### Docs
+
+- The clone and identity regeneration guides tell `GuestAgentNotEnabled` (the source never opted in) apart from `GuestAgentUnreachable` (opted in, but the agent did not answer) (#1022).
+
 ## [v0.30.0] — 2026-11-29
 
 Cloud Hypervisor v55.0. Launchers started after the upgrade run v55.0, which needs host kernel 6.8 or later. A live migration whose peer stops responding now fails after about two minutes instead of hanging, and guest timers behave after a restore. Memory snapshots taken on v54 restore and clone on v55.
