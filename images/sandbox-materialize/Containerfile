@@ -1,7 +1,7 @@
 # Multi-stage build for sandbox-materialize (the SwiftSandbox rootfs init
 # container: OCI image -> node-local read-only ext4 / unpacked tree, keyed by
 # digest). See docs/design/swiftsandbox-design.md and cmd/sandbox-materialize.
-FROM golang:1.27-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS builder
+FROM golang:1.27-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS builder
 WORKDIR /build
 
 ARG VERSION=dev
@@ -53,7 +53,7 @@ RUN cd /tmp \
 #   - e2fsprogs   -> mkfs.ext4 -d (populate the RO ext4 from the flattened tree)
 #   - tar         -> faithful rootfs extraction (ownership/mode/setuid/nodes)
 #   - ca-certificates -> TLS to the registry
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG VERSION=dev
 ARG GIT_COMMIT=unknown
 LABEL org.opencontainers.image.version="${VERSION}"
