@@ -241,7 +241,14 @@ func (r *Reconciler) launcher(ctx context.Context, guest *swiftv1alpha1.SwiftGue
 		return l, err
 	}
 	l.active = pod.Status.Phase == corev1.PodRunning
-	l.supports = hotplug.HasLauncherFeature(pod.Annotations[launcherFeaturesAnnotation])
+	// A launcher that carries a set supports hot-plugged volumes even before
+	// it has reported its features: only a launcher that advertised them is
+	// written one, and a live-migration destination is created with its
+	// source's, and reports its features only once it has received the VM.
+	// Taking it for an old launcher in that window would free the volumes its
+	// VM has open.
+	_, hasSet := pod.Annotations[hotplug.AnnotationVolumes]
+	l.supports = hasSet || hotplug.HasLauncherFeature(pod.Annotations[launcherFeaturesAnnotation])
 	vols, err := hotplug.DecodeVolumes(pod.Annotations[hotplug.AnnotationVolumes])
 	if err != nil {
 		// Only this controller writes the set; one that does not parse is

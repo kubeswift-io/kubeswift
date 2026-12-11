@@ -61,7 +61,9 @@ func (e *env) setMigrationPhase(mig *migrationv1alpha1.SwiftMigration, phase mig
 // destinationLauncher is the migration's destination launcher pod on node-b.
 func (e *env) destinationLauncher() *corev1.Pod {
 	e.t.Helper()
-	p := launcher("hotplug-volumes hotplug-migration")
+	// A receiving launcher reports its features only once it has the VM.
+	p := launcher("")
+	delete(p.Annotations, launcherFeaturesAnnotation)
 	p.Name, p.UID, p.Spec.NodeName = "vm-mig-1", "dst-uid", "node-b"
 	if err := e.c.Create(context.Background(), p); err != nil {
 		e.t.Fatal(err)
@@ -132,6 +134,12 @@ func TestLiveMigrationCommit(t *testing.T) {
 	e.reconcile()
 	if len(e.attachmentPods("data")) != 2 {
 		t.Fatalf("the source node's pod must stay while the source launcher exists")
+	}
+	if got := e.sva("data"); got.Status.Phase == swiftv1alpha1.VolumeAttachmentPending {
+		t.Fatalf("an unreported destination is not an old launcher: got %s/%s", got.Status.Phase, reason(got))
+	}
+	if p, ok := podsByNode(e.attachmentPods("data"))["node-b"]; !ok || p.UID != dstAtt.UID {
+		t.Fatalf("the destination's attachment pod must be kept at cutover")
 	}
 	if got := e.dstAnnotation(dst.Name); got != dstSet {
 		t.Fatalf("the destination's set changed at cutover:\n got %s\nwant %s", got, dstSet)
