@@ -247,7 +247,7 @@ type NICIntent struct {
 }
 
 // PortIntent is one exposed service port. network-init.sh installs
-// `iptables -t nat -A PREROUTING -p <protocol> --dport <port>
+// `iptables -t nat -A PREROUTING -i eth0 -p <protocol> --dport <port>
 // -j DNAT --to-destination <vmIP>:<targetPort>` for each entry.
 type PortIntent struct {
 	// Name is the port identifier (matches spec.network.ports[].name).
