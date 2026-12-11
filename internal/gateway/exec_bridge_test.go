@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,6 +26,7 @@ func TestBridgeCommandsAreTheOnlyOnesAdmitted(t *testing.T) {
 	for _, cmd := range []string{
 		consoleBridge("team-a", "vm-a"),
 		consoleBridge("team-a", "db.primary-1"),
+		legacyConsoleBridge("team-a", "vm-a"),
 		sandboxShellBridge("team-a", "sb-1"),
 		sandboxLogsBridge("team-a", "sb-1", true),
 		sandboxLogsBridge("team-a", "sb-1", false),
@@ -220,5 +222,15 @@ func TestExecPlanes_AuthorizeTheUserAndActAsTheGateway(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRefusedByExecGate(t *testing.T) {
+	refused := errors.New(`pods "vm-a" is forbidden: ValidatingAdmissionPolicy 'kubeswift-gateway-exec-gate' with binding 'kubeswift-gateway-exec-gate' denied request`)
+	if !refusedByExecGate(refused) {
+		t.Error("an exec-gate refusal is not recognised")
+	}
+	if refusedByExecGate(errors.New("serial socket not found")) {
+		t.Error("another error is taken for an exec-gate refusal")
 	}
 }

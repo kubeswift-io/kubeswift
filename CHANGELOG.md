@@ -16,6 +16,16 @@ All notable changes to KubeSwift are documented here.
   so `kubeadm init` failed at `upload-config`. The DNAT now matches only traffic
   arriving on the pod IP (`-i eth0`). It takes effect on a guest's next launcher
   start.
+- The UI console no longer leaves the guest's serial port attached after the
+  browser leaves. The gateway ran the console bridge over a TTY, where the end of
+  the exec's input never reaches socat, so the bridge kept the serial socket
+  (one client at a time) until the next console replaced it. The bridge now runs
+  over a pipe (`socat - UNIX-CONNECT:...`) and exits when the session ends; the
+  gateway also cancels the exec a few seconds after the browser disconnects.
+  `kubeswift-gateway-exec-gate` admits the new bridge alongside the old one.
+  A hub gateway falls back to the TTY bridge for a member cluster whose policy
+  predates it; members that apply `config/samples/gateway/member-rbac.yaml` by
+  hand should re-apply it.
 
 ### Changed
 

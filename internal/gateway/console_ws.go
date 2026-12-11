@@ -1,9 +1,12 @@
 package gateway
 
 import (
+	"context"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/gorilla/websocket"
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -115,18 +118,20 @@ func (h *ConsoleHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	execReq := clientset.CoreV1().RESTClient().Post().
-		Resource("pods").Name(podName).Namespace(namespace).SubResource("exec").
-		VersionedParams(&corev1.PodExecOptions{
-			Container: launcherContainer, // the launcher pod is multi-container; name the swiftletd one
-			Command:   []string{"sh", "-c", consoleBridge(namespace, name)},
-			Stdin:     true,
-			Stdout:    true,
-			Stderr:    false,
-			TTY:       true,
-		}, scheme.ParameterCodec)
-
-	executor, err := remotecommand.NewSPDYExecutor(cfg, "POST", execReq.URL())
+	executor := func(command string, tty bool) (remotecommand.Executor, error) {
+		req := clientset.CoreV1().RESTClient().Post().
+			Resource("pods").Name(podName).Namespace(namespace).SubResource("exec").
+			VersionedParams(&corev1.PodExecOptions{
+				Container: launcherContainer, // the launcher pod is multi-container; name the swiftletd one
+				Command:   []string{"sh", "-c", command},
+				Stdin:     true,
+				Stdout:    true,
+				Stderr:    !tty, // a TTY merges stderr into stdout
+				TTY:       tty,
+			}, scheme.ParameterCodec)
+		return remotecommand.NewSPDYExecutor(cfg, "POST", req.URL())
+	}
+	exec, err := executor(consoleBridge(namespace, name), false)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -142,14 +147,38 @@ func (h *ConsoleHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(maxWSMessageBytes)
 	defer auditSession("console", id, cluster, namespace, name, "pod", podName)()
 
-	wc := &wsConn{conn: conn}
-	if streamErr := executor.StreamWithContext(r.Context(), remotecommand.StreamOptions{
-		Stdin:  wc,
-		Stdout: wc,
-		Tty:    true,
-	}); streamErr != nil {
+	// A hijacked request's context does not end when the browser leaves. The
+	// closed pipe ends the bridge; cancel shortly after as a backstop so the
+	// stream never outlives the browser.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	wc := &wsConn{conn: conn, onClose: func() { time.AfterFunc(consoleCloseGrace, cancel) }}
+	opts := remotecommand.StreamOptions{Stdin: wc, Stdout: wc, Stderr: wc}
+	streamErr := exec.StreamWithContext(ctx, opts)
+	if streamErr != nil && refusedByExecGate(streamErr) {
+		// A member whose policy predates the pipe bridge admits only the
+		// TTY form. Nothing has streamed yet: the exec was refused.
+		klog.V(2).InfoS("console: member refused the pipe bridge; using the TTY bridge",
+			"cluster", cluster, "guest", namespace+"/"+name)
+		if exec, err = executor(legacyConsoleBridge(namespace, name), true); err == nil {
+			streamErr = exec.StreamWithContext(ctx, remotecommand.StreamOptions{Stdin: wc, Stdout: wc, Tty: true})
+		} else {
+			streamErr = err
+		}
+	}
+	if streamErr != nil && ctx.Err() == nil {
 		_ = conn.WriteMessage(websocket.TextMessage, []byte("\r\n[console closed: "+streamErr.Error()+"]\r\n"))
 	}
+}
+
+// consoleCloseGrace is how long after the browser leaves the console exec is
+// cancelled if the bridge has not ended by itself.
+const consoleCloseGrace = 5 * time.Second
+
+// refusedByExecGate reports an exec the member's kubeswift-gateway-exec-gate
+// refused.
+func refusedByExecGate(err error) bool {
+	return strings.Contains(err.Error(), "kubeswift-gateway-exec-gate")
 }
 
 // wsConn adapts a WebSocket to io.Reader (browser keystrokes → exec stdin) and
@@ -159,12 +188,18 @@ type wsConn struct {
 	conn *websocket.Conn
 	rbuf []byte
 	wmu  sync.Mutex
+	// onClose, if set, runs once when the browser's side ends.
+	onClose   func()
+	closeOnce sync.Once
 }
 
 func (c *wsConn) Read(p []byte) (int, error) {
 	for len(c.rbuf) == 0 {
 		_, data, err := c.conn.ReadMessage()
 		if err != nil {
+			if c.onClose != nil {
+				c.closeOnce.Do(c.onClose)
+			}
 			return 0, io.EOF
 		}
 		c.rbuf = data

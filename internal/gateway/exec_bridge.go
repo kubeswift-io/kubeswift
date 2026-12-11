@@ -39,7 +39,12 @@ import (
 // /var/lib/kubeswift/run/<namespace>-<name>, and namespaces and object names
 // are DNS names, so no pattern admits a character the shell treats specially.
 var bridgePatterns = []string{
-	// The guest's serial console.
+	// The guest's serial console, over a pipe (no TTY: a closed pipe ends
+	// socat when the browser leaves).
+	`^for i in \$\(seq 1 15\); do test -S /var/lib/kubeswift/run/[a-z0-9][a-z0-9.-]*/serial\.sock && break; sleep 1; done; test -S /var/lib/kubeswift/run/[a-z0-9][a-z0-9.-]*/serial\.sock \|\| \{ echo serial socket not found; exit 1; \}; exec socat - UNIX-CONNECT:/var/lib/kubeswift/run/[a-z0-9][a-z0-9.-]*/serial\.sock$`,
+	// The same over a TTY: what gateways before the pipe bridge send, and
+	// this gateway's fallback for a member whose policy predates the pipe
+	// bridge. Remove once no supported member lacks the pattern above.
 	`^for i in \$\(seq 1 15\); do test -S /var/lib/kubeswift/run/[a-z0-9][a-z0-9.-]*/serial\.sock && break; sleep 1; done; test -S /var/lib/kubeswift/run/[a-z0-9][a-z0-9.-]*/serial\.sock \|\| \{ echo serial socket not found; exit 1; \}; exec socat -,raw,echo=0 UNIX-CONNECT:/var/lib/kubeswift/run/[a-z0-9][a-z0-9.-]*/serial\.sock$`,
 	// A sandbox's in-guest agent, over vsock.
 	`^for i in \$\(seq 1 10\); do test -S /var/lib/kubeswift/run/[a-z0-9][a-z0-9.-]*/vsock\.sock && break; sleep 1; done; exec socat -t10 - UNIX-CONNECT:/var/lib/kubeswift/run/[a-z0-9][a-z0-9.-]*/vsock\.sock$`,
@@ -78,11 +83,25 @@ func runtimeDir(namespace, name string) string {
 // consoleBridge bridges the guest's serial socket, waiting for it while the
 // guest starts. The socket is keyed by the guest, which is stable across the
 // <guest>-mig-<uid> pod rename.
+//
+// It runs without a TTY. Over a TTY, the end of the exec's stdin never
+// reaches socat as EOF, so a socat whose browser had left stayed attached to
+// the serial socket (Cloud Hypervisor serves one client), holding it until
+// the next console replaced it. The browser terminal does its own raw mode.
 func consoleBridge(namespace, guest string) string {
+	return serialBridge(namespace, guest, "-")
+}
+
+// legacyConsoleBridge is the TTY form, for a member whose policy admits only it.
+func legacyConsoleBridge(namespace, guest string) string {
+	return serialBridge(namespace, guest, "-,raw,echo=0")
+}
+
+func serialBridge(namespace, guest, stdio string) string {
 	sock := runtimeDir(namespace, guest) + "/serial.sock"
 	return fmt.Sprintf("for i in $(seq 1 15); do test -S %s && break; sleep 1; done; "+
 		"test -S %s || { echo serial socket not found; exit 1; }; "+
-		"exec socat -,raw,echo=0 UNIX-CONNECT:%s", sock, sock, sock)
+		"exec socat %s UNIX-CONNECT:%s", sock, sock, stdio, sock)
 }
 
 // sandboxShellBridge bridges the sandbox's vsock socket to its in-guest agent.
