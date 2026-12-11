@@ -6,23 +6,20 @@ All notable changes to KubeSwift are documented here.
 
 ## [Unreleased]
 
+## [v0.31.0] — 2026-12-11
+
+Hot-plugged volumes grow up (#645 phases 2 and 3): a guest with hot-plugged ReadWriteMany Block volumes can be live-migrated, and a Kubernetes cluster running inside SwiftGuests can have persistent volumes from the infrastructure cluster's storage through the new tenant CSI driver `csi.kubeswift.io`.
+
+### Upgrade
+
+- **No CRD changed.** Applying `crds/` is harmless but not needed.
+- **No chart values or templates changed.** Volume hotplug stays off by default (`swiftGuest.volumeHotplug.enabled`), and both features need it on.
+- **Twelve images.** The new one, `ghcr.io/kubeswift-io/kubeswift/kubeswift-csi`, is published and signed like the others. The chart does not deploy it: the Cluster API provider's `tenant-csi` flavor or the manifests in `config/csi/` do. Mirror it if you mirror the others and use the tenant CSI driver.
+- No launcher restarts: running guests, sandboxes and warm slots keep their launcher pod. Live-migrating a guest with hot-plugged volumes needs a launcher started on this release (it advertises `hotplug-migration`); an older guest's migration fails at `Preparing` with `EligibilityMismatch` until the guest is restarted. Guests without hot-plugged volumes migrate as before.
+
 ### Added
 
-- Tenant CSI driver `csi.kubeswift.io` (#645 phase 3): a cluster running
-  inside SwiftGuests uses persistent volumes from the infrastructure cluster.
-  New binary and image `kubeswift-csi`; the controller plugin runs in the
-  infrastructure namespace of the tenant's guests and creates a Block PVC and
-  a SwiftVolumeAttachment per tenant volume, the node plugin runs in the tenant
-  and formats and mounts the disk by its serial. Only claims the driver created
-  for its tenant cluster are attached or deleted, and a node maps to its guest
-  through the node's `kubeswift://` providerID. Reference manifests in
-  `config/csi/`. Docs: docs/storage/tenant-csi.md.
-- **A twelfth image**, `ghcr.io/kubeswift-io/kubeswift/kubeswift-csi`, is
-  published and signed with each release (one image for the controller and node
-  plugins). The chart does not deploy it; mirror it if you mirror the others
-  and use the tenant CSI driver.
-
-- Live migration of a guest with hot-plugged volumes (#645 phase 2). Every
+- Live migration of a guest with hot-plugged volumes (#645 phase 2, #1042). Every
   `SwiftVolumeAttachment` must be `Attached` and its claim `ReadWriteMany` +
   `Block`; the live-migration check names the first volume that is not. The
   controller holds each volume on the target node with a second attachment pod
@@ -30,9 +27,20 @@ All notable changes to KubeSwift are documented here.
   device nodes before it receives the VM, and the source node's pods go only
   after the source launcher is gone (the target's, after an abort, only after
   the destination launcher is gone). During a live migration a new attachment
-  waits and a deleted one is not unplugged until the migration ends. Needs the
-  guest's launcher to advertise `hotplug-migration` (launchers started on this
-  release); an older one fails at `Preparing` with `EligibilityMismatch`.
+  waits and a deleted one is not unplugged until the migration ends.
+- Tenant CSI driver `csi.kubeswift.io` (#645 phase 3, #1043, #1044, #1045): a
+  cluster running inside SwiftGuests uses persistent volumes from the
+  infrastructure cluster. New binary and image `kubeswift-csi`. The controller
+  plugin runs in the infrastructure namespace of the tenant's guests and creates
+  a Block PVC and a SwiftVolumeAttachment per tenant volume; the node plugin runs
+  in the tenant and formats and mounts the disk by its serial (or hands over the
+  raw device for a Block volume). Only claims the driver created for its tenant
+  cluster are attached or deleted, and a tenant node maps to its guest through
+  the node's `kubeswift://` providerID. One tenant node per volume, at most 16
+  volumes per node, and the guest agent must run in each tenant node (detach
+  waits for it to report the disk free). StorageClass parameters
+  `infraStorageClass` (empty means the default class) and `infraAccessMode`.
+  Docs: docs/storage/tenant-csi.md.
 
 ## [v0.30.2] — 2026-12-11
 
