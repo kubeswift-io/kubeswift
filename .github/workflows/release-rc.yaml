@@ -240,6 +240,25 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # Tenant CSI driver csi.kubeswift.io (controller + node plugin, one image).
+      - name: Build and push kubeswift-csi
+        id: build-csi
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./images/kubeswift-csi/Containerfile
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: |
+            ${{ env.IMAGE_PREFIX }}/kubeswift-csi:${{ steps.version.outputs.tag }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+            GIT_COMMIT=${{ steps.version.outputs.git_commit }}
+            BUILD_DATE=${{ steps.version.outputs.build_date }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
@@ -277,6 +296,7 @@ jobs:
             echo "${{ env.IMAGE_PREFIX }}/migration-stunnel@${{ steps.build-migration-stunnel.outputs.digest }}"
             echo "${{ env.IMAGE_PREFIX }}/egress-conformance@${{ steps.build-egress-conformance.outputs.digest }}"
             echo "${{ env.IMAGE_PREFIX }}/pod-shim@${{ steps.build-pod-shim.outputs.digest }}"
+            echo "${{ env.IMAGE_PREFIX }}/kubeswift-csi@${{ steps.build-csi.outputs.digest }}"
             echo EOF
           } >> "$GITHUB_OUTPUT"
 
@@ -374,6 +394,7 @@ jobs:
             - `ghcr.io/kubeswift-io/kubeswift/sandbox-materialize:${{ steps.version.outputs.tag }}`
             - `ghcr.io/kubeswift-io/kubeswift/egress-conformance:${{ steps.version.outputs.tag }}`
             - `ghcr.io/kubeswift-io/kubeswift/pod-shim:${{ steps.version.outputs.tag }}`
+            - `ghcr.io/kubeswift-io/kubeswift/kubeswift-csi:${{ steps.version.outputs.tag }}`
 
             ## Supply chain
 

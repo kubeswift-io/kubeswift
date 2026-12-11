@@ -62,10 +62,11 @@ jobs:
                   kubeswift-dra-driver sandbox-materialize swiftletd
                   migration-stunnel kubeswift-gateway"
           # egress-conformance is published from the first release after
-          # v0.25.1, pod-shim from the first after v0.26.0. At an older tag
+          # v0.25.1, pod-shim from the first after v0.26.0, kubeswift-csi from
+          # the first after v0.30.2. At an older tag
           # they do not exist, which is reported, not failed; at any tag that
           # has one, it must verify like the others.
-          OPTIONAL="egress-conformance pod-shim"
+          OPTIONAL="egress-conformance pod-shim kubeswift-csi"
           fail=0
           count=0
           for img in $IMAGES $OPTIONAL; do

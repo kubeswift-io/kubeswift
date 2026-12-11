@@ -17,6 +17,10 @@ All notable changes to KubeSwift are documented here.
   for its tenant cluster are attached or deleted, and a node maps to its guest
   through the node's `kubeswift://` providerID. Reference manifests in
   `config/csi/`. Docs: docs/storage/tenant-csi.md.
+- **A twelfth image**, `ghcr.io/kubeswift-io/kubeswift/kubeswift-csi`, is
+  published and signed with each release (one image for the controller and node
+  plugins). The chart does not deploy it; mirror it if you mirror the others
+  and use the tenant CSI driver.
 
 - Live migration of a guest with hot-plugged volumes (#645 phase 2). Every
   `SwiftVolumeAttachment` must be `Attached` and its claim `ReadWriteMany` +
