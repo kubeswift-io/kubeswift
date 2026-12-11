@@ -56,7 +56,7 @@ The image is `ghcr.io/kubeswift-io/kubeswift/kubeswift-csi:<version>`.
 
 | Parameter | Default | Meaning |
 |---|---|---|
-| `infraStorageClass` | the infrastructure default | the infrastructure claim's StorageClass |
+| `infraStorageClass` | the infrastructure default | the infrastructure claim's StorageClass (empty: the default) |
 | `infraAccessMode` | `ReadWriteOnce` | `ReadWriteMany` lets the tenant node holding the volume be live-migrated (the storage must support RWX Block) |
 | `csi.storage.k8s.io/fstype` | `ext4` | the filesystem of a Filesystem volume (`ext4`, `xfs`) |
 
