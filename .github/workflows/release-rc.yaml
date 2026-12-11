@@ -261,6 +261,12 @@ jobs:
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          # Same pinned cosign as release-stable (see the reason there): an RC
+          # must sign exactly like the release it previews. Unpinned, installer
+          # v4.1.4 brought cosign 3.1.5, and v0.31.0-rc.1 failed twice at the
+          # second image with Rekor 500 "unexpected result from transparency log".
+          cosign-release: 'v2.6.5'
 
       # Keyless signing: the signing identity is THIS workflow run's GitHub
       # OIDC identity (repo + workflow path + tag ref); the signature and
@@ -308,7 +314,8 @@ jobs:
           echo "${{ steps.refs.outputs.list }}" | while read -r ref; do
             [ -n "$ref" ] || continue
             echo "signing $ref"
-            cosign sign "$ref"
+            # Rekor answers some uploads 500; see hack/retry.sh.
+            ./hack/retry.sh 6 cosign sign "$ref"
           done
 
       # An RC is what someone installs to test an upgrade before it ships. If
@@ -352,7 +359,7 @@ jobs:
       - name: Sign chart (cosign keyless)
         env:
           COSIGN_YES: "true"
-        run: cosign sign "ghcr.io/kubeswift-io/charts/kubeswift@${{ steps.chart.outputs.digest }}"
+        run: ./hack/retry.sh 6 cosign sign "ghcr.io/kubeswift-io/charts/kubeswift@${{ steps.chart.outputs.digest }}"
 
       # Create the GitHub pre-release so RC tags are visible on the Releases
       # page (previously only release-stable.yaml created releases; RC releases
