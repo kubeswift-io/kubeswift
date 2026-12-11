@@ -122,7 +122,12 @@ func (c *ControllerServer) CreateVolume(ctx context.Context, req *csi.CreateVolu
 	for k, v := range req.GetParameters() {
 		switch {
 		case k == ParamStorageClass:
-			storageClass = ptr.To(v)
+			// Empty means the infrastructure default, as when the parameter is
+			// absent: storageClassName "" would ask for no class at all and the
+			// claim would wait for a pre-made PersistentVolume forever.
+			if v != "" {
+				storageClass = ptr.To(v)
+			}
 		case k == ParamAccessMode:
 			switch corev1.PersistentVolumeAccessMode(v) {
 			case corev1.ReadWriteOnce, corev1.ReadWriteMany:

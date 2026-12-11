@@ -177,3 +177,26 @@ func TestUnpublishLeavesForeignAttachments(t *testing.T) {
 		t.Fatalf("a foreign attachment was deleted: %v", err)
 	}
 }
+
+// An empty infraStorageClass (a template variable left blank) means the
+// infrastructure default, never storageClassName "" (no class: the claim would
+// wait for a pre-made PersistentVolume forever).
+func TestCreateVolumeEmptyStorageClassIsDefault(t *testing.T) {
+	f := newFakeInfra(t)
+	cs := f.controller()
+	for name, params := range map[string]map[string]string{
+		"absent": nil,
+		"empty":  {ParamStorageClass: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := create(t, cs, "pvc-"+name, params)
+			var pvc corev1.PersistentVolumeClaim
+			if err := f.c.Get(ctx, types.NamespacedName{Namespace: testNS, Name: id}, &pvc); err != nil {
+				t.Fatal(err)
+			}
+			if pvc.Spec.StorageClassName != nil {
+				t.Fatalf("storageClassName = %q, want unset", *pvc.Spec.StorageClassName)
+			}
+		})
+	}
+}
