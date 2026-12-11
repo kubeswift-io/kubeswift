@@ -73,19 +73,20 @@ A GPU sandbox image must ship the NVIDIA driver built for the `gpu-sandbox` kern
   6.6.x. **Pascal (GTX 10-series) and older need the proprietary driver**; Turing
   and newer can use `nvidia-open`. Build it against the kernel source tree with the
   buildroot toolchain (see `build/kernels/sandbox` — the module vermagic must match
-  the shipped `gpu-sandbox` kernel). `kernels/gpu-sandbox:6.6.5` and later (6.6.12
+  the shipped `gpu-sandbox` kernel). `kernels/gpu-sandbox:6.6.5` and later (6.6.16
   is current) carry Linux 6.6.158; earlier artifacts carried 6.6.44. A driver
   built for 6.6.44 does not load on 6.6.5 or later: rebuild it against the
   6.6.158 tree before moving to it.
 - **Module ABI (since `gpu-sandbox:6.6.9`).** The kernel release names a
-  module ABI epoch (`uname -r` = `6.6.158-ksabi1`), and the kernel checks
+  module ABI epoch (`uname -r` = `6.6.158-ksabi2` since `gpu-sandbox:6.6.16`,
+  `ksabi1` on 6.6.9 to 6.6.15), and the kernel checks
   symbol versions, so a module built for another gpu-sandbox kernel is refused
   at `insmod` instead of loading. Build the modules against the tree of the
   exact artifact you run (`make build PROFILE=gpu-sandbox` in
   `build/kernels/sandbox`, then `make modules SYSSRC=<that tree>` in the driver),
   and label the image with what `make module-abi-label PROFILE=gpu-sandbox`
   prints:
-  `LABEL io.kubeswift.gpu-sandbox.module-abi=6.6.158-ksabi1`.
+  `LABEL io.kubeswift.gpu-sandbox.module-abi=6.6.158-ksabi2`.
   The controller compares that label with the kernel artifact's `module-abi`
   before any launcher starts: a different value fails the sandbox (or degrades
   a warm GPU pool, which then holds no GPU) with `KernelModuleABIMismatch`,
@@ -129,7 +130,7 @@ that compiles for compute capability 6.1 (CUDA 13 dropped it).
    cd nv580/kernel
    make -j"$(nproc)" modules SYSSRC=$KT SYSOUT=$KT \
      CC=$HB/x86_64-buildroot-linux-musl-gcc LD=$HB/x86_64-buildroot-linux-musl-ld
-   modinfo -F vermagic nvidia.ko   # 6.6.158-ksabi1 SMP preempt mod_unload modversions
+   modinfo -F vermagic nvidia.ko   # 6.6.158-ksabi2 SMP preempt mod_unload modversions
    ```
 
    Copy `nvidia.ko` and `nvidia-uvm.ko` from `nv580/kernel`, and `nvidia-smi`
@@ -145,7 +146,7 @@ that compiles for compute capability 6.1 (CUDA 13 dropped it).
    RUN nvcc -arch=sm_61 -cudart static -o /src/app /src/app.cu
 
    FROM docker.io/library/ubuntu:22.04
-   LABEL io.kubeswift.gpu-sandbox.module-abi=6.6.158-ksabi1
+   LABEL io.kubeswift.gpu-sandbox.module-abi=6.6.158-ksabi2
    RUN apt-get update && apt-get install -y --no-install-recommends kmod \
     && rm -rf /var/lib/apt/lists/*
    COPY drv/nvidia.ko drv/nvidia-uvm.ko /opt/nvidia/
