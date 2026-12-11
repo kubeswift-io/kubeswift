@@ -72,7 +72,7 @@ func TestCreateCloneJob_PinsToLauncherNode(t *testing.T) {
 			Annotations: map[string]string{AnnotationRestoreNodeName: "worker-2"},
 		},
 	}
-	if err := r.createCloneJob(context.Background(), guest, rg, "job-clone-a", "src", "dst", resource.MustParse("10Gi")); err != nil {
+	if err := r.createCloneJob(context.Background(), guest, rg, "job-clone-a", "src", "dst", "dst-uid", resource.MustParse("10Gi")); err != nil {
 		t.Fatal(err)
 	}
 	var job batchv1.Job
@@ -85,7 +85,7 @@ func TestCreateCloneJob_PinsToLauncherNode(t *testing.T) {
 
 	// Unpinned guest -> no nodeSelector (the scheduler places it freely).
 	guest2 := &swiftv1alpha1.SwiftGuest{ObjectMeta: metav1.ObjectMeta{Name: "free", Namespace: "default"}}
-	if err := r.createCloneJob(context.Background(), guest2, rg, "job-free", "src", "dst", resource.MustParse("10Gi")); err != nil {
+	if err := r.createCloneJob(context.Background(), guest2, rg, "job-free", "src", "dst", "dst-uid", resource.MustParse("10Gi")); err != nil {
 		t.Fatal(err)
 	}
 	var job2 batchv1.Job

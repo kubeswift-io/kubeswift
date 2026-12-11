@@ -536,13 +536,17 @@ const (
 // unchanged reason stops that from rewriting the status on every requeue.
 func setRootDiskCloneCondition(status, stored *swiftv1alpha1.SwiftGuestStatus, err error) {
 	if c := findCondition(status, ConditionStorageReady); c != nil && c.Status == metav1.ConditionFalse &&
-		c.Reason != reasonRootDiskCloning && c.Reason != reasonRootDiskCloneFailed {
+		c.Reason != reasonRootDiskCloning && c.Reason != reasonRootDiskCloneFailed &&
+		c.Reason != reasonRootDiskConflict && c.Reason != reasonRootDiskStateUnknown {
 		return
 	}
 	reason := reasonRootDiskCloning
 	var failure *rootDiskFailure
 	if errors.As(err, &failure) {
 		reason = reasonRootDiskCloneFailed
+		if failure.reason != "" {
+			reason = failure.reason
+		}
 	}
 	SetStorageReadyCondition(status, false, reason, err.Error())
 	if prev := findCondition(stored, ConditionStorageReady); prev != nil &&

@@ -76,7 +76,7 @@ func TestCreateCloneJob_FilesystemModeUnchanged(t *testing.T) {
 		},
 	}
 
-	if err := r.createCloneJob(context.Background(), guest, rg, "swiftguest-rootclone-fs-guest", "src-pvc", "dst-pvc", resource.MustParse("40Gi")); err != nil {
+	if err := r.createCloneJob(context.Background(), guest, rg, "swiftguest-rootclone-fs-guest", "src-pvc", "dst-pvc", "dst-uid", resource.MustParse("40Gi")); err != nil {
 		t.Fatalf("createCloneJob: %v", err)
 	}
 
@@ -138,7 +138,7 @@ func TestCreateCloneJob_BlockModeUsesVolumeDevices(t *testing.T) {
 		},
 	}
 
-	if err := r.createCloneJob(context.Background(), guest, rg, "swiftguest-rootclone-block-guest", "src-pvc", "dst-pvc", resource.MustParse("40Gi")); err != nil {
+	if err := r.createCloneJob(context.Background(), guest, rg, "swiftguest-rootclone-block-guest", "src-pvc", "dst-pvc", "dst-uid", resource.MustParse("40Gi")); err != nil {
 		t.Fatalf("createCloneJob: %v", err)
 	}
 
@@ -221,7 +221,7 @@ func TestCreateCloneJob_VolumeNamesNeverOverlap(t *testing.T) {
 			}
 			if err := r.createCloneJob(context.Background(), guest, rg,
 				"swiftguest-rootclone-overlap-"+strings.ToLower(tc.name),
-				"src-pvc", "dst-pvc", resource.MustParse("40Gi")); err != nil {
+				"src-pvc", "dst-pvc", "dst-uid", resource.MustParse("40Gi")); err != nil {
 				t.Fatalf("createCloneJob: %v", err)
 			}
 			job := getCreatedJob(t, r, "swiftguest-rootclone-overlap-"+strings.ToLower(tc.name))
@@ -254,7 +254,7 @@ func TestCreateCloneJob_BlockModeJobMetadataUnchanged(t *testing.T) {
 	rg := &resolved.ResolvedGuest{
 		Storage: resolved.Storage{AccessMode: "ReadWriteMany", VolumeMode: "Block"},
 	}
-	if err := r.createCloneJob(context.Background(), guest, rg, "swiftguest-rootclone-metadata-guest", "src-pvc", "dst-pvc", resource.MustParse("40Gi")); err != nil {
+	if err := r.createCloneJob(context.Background(), guest, rg, "swiftguest-rootclone-metadata-guest", "src-pvc", "dst-pvc", "dst-uid", resource.MustParse("40Gi")); err != nil {
 		t.Fatalf("createCloneJob: %v", err)
 	}
 	job := getCreatedJob(t, r, "swiftguest-rootclone-metadata-guest")
@@ -299,7 +299,7 @@ func TestDiskSteps_UseLauncherImageWithoutPackageInstall(t *testing.T) {
 
 			guest := newGuestForCloneJob("g")
 			r := newReconcilerWithGuest(t, guest)
-			if err := r.createCloneJob(context.Background(), guest, rg, "clone", "src", "dst", resource.MustParse("40Gi")); err != nil {
+			if err := r.createCloneJob(context.Background(), guest, rg, "clone", "src", "dst", "dst-uid", resource.MustParse("40Gi")); err != nil {
 				t.Fatalf("createCloneJob: %v", err)
 			}
 			spec := getCreatedJob(t, r, "clone").Spec.Template.Spec

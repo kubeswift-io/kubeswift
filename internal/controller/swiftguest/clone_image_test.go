@@ -43,6 +43,7 @@ func assertCloneJobClean(t *testing.T, volumeMode string) {
 	clone := &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: RootDiskCloneName("g1"), Namespace: "default",
+			Annotations: seedPendingAnnotations(),
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(guest, schema.GroupVersionKind{
 				Group: "swift.kubeswift.io", Version: "v1alpha1", Kind: "SwiftGuest",
 			})},

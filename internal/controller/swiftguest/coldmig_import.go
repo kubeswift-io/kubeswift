@@ -9,6 +9,7 @@ package swiftguest
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -82,6 +83,7 @@ func (r *SwiftGuestReconciler) maybeRootDiskFromOCI(
 					"swift.kubeswift.io/role":  "root-disk",
 					RestoreSeededLabel:         "true",
 				},
+				Annotations: seedPendingAnnotations(),
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes:      resolvedAccessModes(rg),
@@ -102,50 +104,55 @@ func (r *SwiftGuestReconciler) maybeRootDiskFromOCI(
 		return true, nil, pvcErr
 	}
 
-	// 2. Ensure the node-pinned download Job that materializes the disk from oci.
-	jobName := names.JobName(cloneName, "-oci-disk-dl")
-	var job batchv1.Job
-	jerr := r.Get(ctx, client.ObjectKey{Name: jobName, Namespace: guest.Namespace}, &job)
-	if apierrors.IsNotFound(jerr) {
-		ca, err := clonecommon.TransferCA(ctx, r.Client, &snap)
-		if err != nil {
-			return true, nil, err
-		}
-		j := buildDiskFromOCIJob(guest, &snap, r.SnapshotORASImage, node, jobName, cloneName, snap.Status.OCI.Disk.ManifestDigest, block, ca)
-		if err := controllerutil.SetControllerReference(guest, j, r.Scheme); err != nil {
-			return true, nil, err
-		}
-		if err := r.Create(ctx, j); err != nil && !apierrors.IsAlreadyExists(err) {
-			return true, nil, err
-		}
-		return true, nil, fmt.Errorf("materializing full-state clone disk from %s", snap.Status.OCI.Disk.Reference)
-	}
-	if jerr != nil {
-		return true, nil, jerr
+	// Never use (or replace) a same-named PVC this guest does not control (#1034).
+	if err := r.claimDisk(ctx, guest, &pvc); err != nil {
+		return true, nil, err
 	}
 
-	// 3. Job status.
-	for _, c := range job.Status.Conditions {
-		if c.Type == batchv1.JobComplete && c.Status == corev1.ConditionTrue {
-			if pvc.Status.Phase != corev1.ClaimBound {
-				return true, nil, fmt.Errorf("full-state clone PVC %s not yet Bound", cloneName)
+	// 2. The node-pinned download Job materializes the disk from oci, only while
+	//    the PVC's record says it is unseeded (#1033): a deleted Job must never
+	//    download over a disk the guest has been running on.
+	jobName := names.JobName(cloneName, "-oci-disk-dl")
+	if err := r.ensureDiskSeeded(ctx, guest, &pvc, seedJob{
+		name: jobName,
+		what: "download Job",
+		create: func(pvcUID string) error {
+			ca, err := clonecommon.TransferCA(ctx, r.Client, &snap)
+			if err != nil {
+				return err
 			}
-			// Root disk is materialized. A full-state snapshot may also carry
-			// secondary data disks (v1.1); materialize + attach them under the
-			// captured names and OVERRIDE rg.DataDisks so the launcher wires the
-			// clone-owned PVCs — not the source's. Only report the root disk done
-			// once every data disk is ready (an err here is the transient requeue
-			// signal the caller already treats as progress).
-			if err := r.ensureCloneDataDisks(ctx, guest, &snap, rg, node); err != nil {
-				return true, nil, err
+			j := buildDiskFromOCIJob(guest, &snap, r.SnapshotORASImage, node, jobName, cloneName, snap.Status.OCI.Disk.ManifestDigest, block, ca)
+			j.Annotations = map[string]string{AnnotationSeedTargetUID: pvcUID}
+			if err := controllerutil.SetControllerReference(guest, j, r.Scheme); err != nil {
+				return err
 			}
-			return true, &RootDiskCloneResult{PVCName: cloneName, NeedsGrowInit: false}, nil
-		}
-		if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue {
-			return true, nil, rootDiskFailed("full-state clone disk download failed: %s", clonecommon.JobFailureMessage(ctx, r.Client, &job, c.Message))
-		}
+			if err := r.Create(ctx, j); err != nil && !apierrors.IsAlreadyExists(err) {
+				return err
+			}
+			return nil
+		},
+		failed: func(job *batchv1.Job) error {
+			return rootDiskFailed("full-state clone disk download failed: %s",
+				clonecommon.JobFailureMessage(ctx, r.Client, job, jobFailureMessage(job)))
+		},
+	}); err != nil {
+		return true, nil, err
 	}
-	return true, nil, fmt.Errorf("full-state clone disk download in progress")
+
+	// 3. Seeded.
+	if pvc.Status.Phase != corev1.ClaimBound {
+		return true, nil, fmt.Errorf("full-state clone PVC %s not yet Bound", cloneName)
+	}
+	// Root disk is materialized. A full-state snapshot may also carry
+	// secondary data disks (v1.1); materialize + attach them under the
+	// captured names and OVERRIDE rg.DataDisks so the launcher wires the
+	// clone-owned PVCs — not the source's. Only report the root disk done
+	// once every data disk is ready (an err here is the transient requeue
+	// signal the caller already treats as progress).
+	if err := r.ensureCloneDataDisks(ctx, guest, &snap, rg, node); err != nil {
+		return true, nil, err
+	}
+	return true, &RootDiskCloneResult{PVCName: cloneName, NeedsGrowInit: false}, nil
 }
 
 // buildDiskFromOCIJob runs snapshot-oras --mode=download-image to fill a clone
@@ -294,6 +301,7 @@ func (r *SwiftGuestReconciler) ensureCloneDataDisks(
 						"swift.kubeswift.io/role":  "data-disk",
 						RestoreSeededLabel:         "true",
 					},
+					Annotations:     seedPendingAnnotations(),
 					OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(guest, swiftGuestGVK)},
 				},
 				Spec: corev1.PersistentVolumeClaimSpec{
@@ -313,27 +321,41 @@ func (r *SwiftGuestReconciler) ensureCloneDataDisks(
 		if perr != nil {
 			return perr
 		}
+		if err := r.claimDisk(ctx, guest, &pvc); err != nil {
+			return err
+		}
 
 		jobName := names.JobName(pvcName, "-oci-dl")
-		var job batchv1.Job
-		jerr := r.Get(ctx, client.ObjectKey{Name: jobName, Namespace: guest.Namespace}, &job)
-		if apierrors.IsNotFound(jerr) {
-			ca, err := clonecommon.TransferCA(ctx, r.Client, snap)
-			if err != nil {
+		art, block := art, cd.Block
+		err := r.ensureDiskSeeded(ctx, guest, &pvc, seedJob{
+			name: jobName,
+			what: "download Job",
+			create: func(pvcUID string) error {
+				ca, err := clonecommon.TransferCA(ctx, r.Client, snap)
+				if err != nil {
+					return err
+				}
+				j := buildDiskFromOCIJob(guest, snap, r.SnapshotORASImage, node, jobName, pvcName, art.ManifestDigest, block, ca)
+				j.Annotations = map[string]string{AnnotationSeedTargetUID: pvcUID}
+				if err := controllerutil.SetControllerReference(guest, j, r.Scheme); err != nil {
+					return err
+				}
+				if err := r.Create(ctx, j); err != nil && !apierrors.IsAlreadyExists(err) {
+					return err
+				}
+				return nil
+			},
+			failed: func(job *batchv1.Job) error {
+				return rootDiskFailed("clone data-disk %s download failed: %s", art.Name,
+					clonecommon.JobFailureMessage(ctx, r.Client, job, jobFailureMessage(job)))
+			},
+		})
+		if err != nil {
+			var failure *rootDiskFailure
+			if stderrors.As(err, &failure) {
 				return err
 			}
-			j := buildDiskFromOCIJob(guest, snap, r.SnapshotORASImage, node, jobName, pvcName, art.ManifestDigest, cd.Block, ca)
-			if err := controllerutil.SetControllerReference(guest, j, r.Scheme); err != nil {
-				return err
-			}
-			if err := r.Create(ctx, j); err != nil && !apierrors.IsAlreadyExists(err) {
-				return err
-			}
-			allCreated = false
-			continue
-		}
-		if jerr != nil {
-			return jerr
+			allCreated = false // still seeding; the downloads run concurrently
 		}
 	}
 	if !allCreated {
@@ -350,20 +372,7 @@ func (r *SwiftGuestReconciler) ensureCloneDataDisks(
 		if err := r.Get(ctx, client.ObjectKey{Name: pvcName, Namespace: guest.Namespace}, &pvc); err != nil {
 			return err
 		}
-		var job batchv1.Job
-		if err := r.Get(ctx, client.ObjectKey{Name: names.JobName(pvcName, "-oci-dl"), Namespace: guest.Namespace}, &job); err != nil {
-			return err
-		}
-		done := false
-		for _, c := range job.Status.Conditions {
-			if c.Type == batchv1.JobFailed && c.Status == corev1.ConditionTrue {
-				return rootDiskFailed("clone data-disk %s download failed: %s", art.Name, clonecommon.JobFailureMessage(ctx, r.Client, &job, c.Message))
-			}
-			if c.Type == batchv1.JobComplete && c.Status == corev1.ConditionTrue {
-				done = true
-			}
-		}
-		if !done || pvc.Status.Phase != corev1.ClaimBound {
+		if pvc.Annotations[AnnotationDiskSeed] != DiskSeedDone || pvc.Status.Phase != corev1.ClaimBound {
 			return fmt.Errorf("clone data-disk %s not yet ready", art.Name)
 		}
 

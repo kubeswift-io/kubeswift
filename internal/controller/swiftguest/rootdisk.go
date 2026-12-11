@@ -200,6 +200,13 @@ func (r *SwiftGuestReconciler) EnsureRootDiskClone(
 		targetSize = resource.MustParse("40Gi")
 	}
 
+	// A root disk SwiftRestore seeded from a VolumeSnapshot is the guest's disk
+	// as it is, whichever clone strategy the image has: neither path may
+	// replace it (snapshot) or copy the image over it (copy).
+	if res, handled, err := r.restoreSeededRootDisk(ctx, guest, cloneName); handled {
+		return res, err
+	}
+
 	// Branch: snapshot path requires status.cloneSeed.Kind = VolumeSnapshot,
 	// AND that the clone keeps the source volume's volumeMode.
 	//
@@ -231,6 +238,40 @@ func (r *SwiftGuestReconciler) EnsureRootDiskClone(
 	// storageClassName) flowing into PVC creation. Defaults preserve the
 	// pre-PR-32 behaviour: RWO + Filesystem + class-of-source-image.
 	return r.ensureRootDiskCloneFromCopy(ctx, guest, rg, sourcePVC, cloneName, targetSize)
+}
+
+// restoreSeededRootDisk hands over a root PVC SwiftRestore pre-populated from
+// a VolumeSnapshot (RestoreSeededLabel, controlled by the SwiftRestore or by
+// this guest) once it is Bound. handled is false when there is no such PVC.
+func (r *SwiftGuestReconciler) restoreSeededRootDisk(
+	ctx context.Context, guest *swiftv1alpha1.SwiftGuest, cloneName string,
+) (*RootDiskCloneResult, bool, error) {
+	var pvc corev1.PersistentVolumeClaim
+	if err := r.Get(ctx, client.ObjectKey{Name: cloneName, Namespace: guest.Namespace}, &pvc); err != nil {
+		if errors.IsNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, true, err
+	}
+	if pvc.Labels[RestoreSeededLabel] != "true" || pvc.DeletionTimestamp != nil {
+		return nil, false, nil
+	}
+	owner := metav1.GetControllerOf(&pvc)
+	if owner == nil || !(owner.Kind == "SwiftRestore" || (owner.Kind == swiftGuestGVK.Kind && owner.UID == guest.UID)) {
+		return nil, false, nil // not a restore's disk for this guest: claimDisk decides
+	}
+	if pvc.Status.Phase != corev1.ClaimBound {
+		return nil, true, fmt.Errorf("restore-seeded PVC %s not yet Bound (phase=%s)", cloneName, pvc.Status.Phase)
+	}
+	jobName := CloneJobName(guest.Name)
+	var staleJob batchv1.Job
+	if err := r.Get(ctx, client.ObjectKey{Name: jobName, Namespace: guest.Namespace}, &staleJob); err == nil &&
+		metav1.IsControlledBy(&staleJob, guest) && !isJobComplete(&staleJob) {
+		// A Copy Job that has not finished would still write the disk.
+		_ = r.Delete(ctx, &staleJob, client.PropagationPolicy(metav1.DeletePropagationForeground))
+		return nil, true, fmt.Errorf("waiting for an unfinished clone Job %s to stop before using restore-seeded PVC %s", jobName, cloneName)
+	}
+	return &RootDiskCloneResult{PVCName: cloneName, NeedsGrowInit: false}, true, nil
 }
 
 // cloneSeedModeMismatch reports why a CSI snapshot clone of sourcePVC cannot
@@ -292,59 +333,28 @@ func (r *SwiftGuestReconciler) ensureRootDiskCloneFromCopy(
 		return nil, pvcErr
 	}
 
-	var existingJob batchv1.Job
-	jobErr := r.Get(ctx, client.ObjectKey{Name: jobName, Namespace: guest.Namespace}, &existingJob)
-	jobExists := jobErr == nil
-	if jobErr != nil && !errors.IsNotFound(jobErr) {
-		return nil, jobErr
-	}
-
 	if pvcExists {
-		// Restore-seeded PVCs are pre-populated from a VolumeSnapshot by
-		// SwiftRestore. They carry RestoreSeededLabel=true and are owned
-		// by the SwiftRestore (not by this SwiftGuest), which means the
-		// orphan check below would otherwise delete the snapshot data.
-		// Check the label FIRST and short-circuit before the orphan
-		// branch fires. Skip the Copy Job entirely — its cp from the
-		// source SwiftImage's PVC would overwrite the restore data.
-		// Wait for Bound, then hand the PVC straight to the launcher pod.
-		if existingPVC.Labels[RestoreSeededLabel] == "true" {
-			if existingPVC.Status.Phase != corev1.ClaimBound {
-				return nil, fmt.Errorf("restore-seeded PVC %s not yet Bound (phase=%s)", cloneName, existingPVC.Status.Phase)
-			}
-			if jobExists {
-				// Defensive — a stale Copy Job from a previous run could
-				// still be lingering. Delete it.
-				_ = r.Delete(ctx, &existingJob)
-			}
-			return &RootDiskCloneResult{PVCName: cloneName, NeedsGrowInit: false}, nil
-		}
-		if !metav1.IsControlledBy(&existingPVC, guest) {
-			if err := r.Delete(ctx, &existingPVC); err != nil && !errors.IsNotFound(err) {
-				return nil, err
-			}
-			if jobExists {
-				_ = r.Delete(ctx, &existingJob)
-			}
-			return nil, fmt.Errorf("deleted orphaned clone PVC %s, will recreate", cloneName)
-		}
-		if jobExists {
-			if isJobComplete(&existingJob) {
-				if existingPVC.Status.Phase != corev1.ClaimBound {
-					return nil, fmt.Errorf("clone PVC %s not yet Bound (phase=%s)", cloneName, existingPVC.Status.Phase)
-				}
-				return &RootDiskCloneResult{PVCName: cloneName, NeedsGrowInit: false}, nil
-			}
-			if isJobFailed(&existingJob) {
-				return nil, rootDiskFailed("clone Job %s failed: %s (delete the Job to retry)",
-					jobName, jobFailureMessage(&existingJob))
-			}
-			return nil, fmt.Errorf("clone Job %s in progress", jobName)
-		}
-		if err := r.createCloneJob(ctx, guest, rg, jobName, sourcePVC, cloneName, targetSize); err != nil {
+		// Never delete or reuse a PVC this guest does not control (#1034).
+		if err := r.claimDisk(ctx, guest, &existingPVC); err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("clone Job %s created, waiting for completion", jobName)
+		// Seed it only while its record says it is unseeded (#1033).
+		if err := r.ensureDiskSeeded(ctx, guest, &existingPVC, seedJob{
+			name: jobName,
+			what: "clone Job",
+			create: func(pvcUID string) error {
+				return r.createCloneJob(ctx, guest, rg, jobName, sourcePVC, cloneName, pvcUID, targetSize)
+			},
+			failed: func(job *batchv1.Job) error {
+				return rootDiskFailed("clone Job %s failed: %s (delete the Job to retry)", jobName, jobFailureMessage(job))
+			},
+		}); err != nil {
+			return nil, err
+		}
+		if existingPVC.Status.Phase != corev1.ClaimBound {
+			return nil, fmt.Errorf("clone PVC %s not yet Bound (phase=%s)", cloneName, existingPVC.Status.Phase)
+		}
+		return &RootDiskCloneResult{PVCName: cloneName, NeedsGrowInit: false}, nil
 	}
 
 	var srcPVC corev1.PersistentVolumeClaim
@@ -360,6 +370,7 @@ func (r *SwiftGuestReconciler) ensureRootDiskCloneFromCopy(
 				"swift.kubeswift.io/guest": guest.Name,
 				"swift.kubeswift.io/role":  "root-disk",
 			},
+			Annotations: seedPendingAnnotations(),
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
 			AccessModes:      resolvedAccessModes(rg),
@@ -476,11 +487,11 @@ func (r *SwiftGuestReconciler) ensureRootDiskCloneFromSnapshot(
 		return nil, fmt.Errorf("snapshot clone PVC %s created, waiting for Bound", cloneName)
 	}
 
-	if !metav1.IsControlledBy(&existingPVC, guest) {
-		if err := r.Delete(ctx, &existingPVC); err != nil && !errors.IsNotFound(err) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("deleted orphaned clone PVC %s, will recreate", cloneName)
+	// Never delete or reuse a PVC this guest does not control (#1034). The
+	// snapshot clone's data comes from its dataSource at creation, so there is
+	// no seeding Job to gate.
+	if err := r.claimDisk(ctx, guest, &existingPVC); err != nil {
+		return nil, err
 	}
 
 	if existingPVC.Status.Phase != corev1.ClaimBound {
@@ -581,7 +592,7 @@ func (r *SwiftGuestReconciler) createCloneJob(
 	ctx context.Context,
 	guest *swiftv1alpha1.SwiftGuest,
 	rg *resolved.ResolvedGuest,
-	jobName, sourcePVC, clonePVC string,
+	jobName, sourcePVC, clonePVC, clonePVCUID string,
 	targetSize resource.Quantity,
 ) error {
 	targetBytes := targetSize.Value()
@@ -642,6 +653,7 @@ echo "Clone complete: $(stat -c %%s /dst/image.raw) bytes"`,
 				"swift.kubeswift.io/guest": guest.Name,
 				"swift.kubeswift.io/role":  "root-disk-clone",
 			},
+			Annotations: map[string]string{AnnotationSeedTargetUID: clonePVCUID},
 			OwnerReferences: []metav1.OwnerReference{
 				*metav1.NewControllerRef(guest, swiftGuestGVK),
 			},
@@ -704,13 +716,27 @@ echo "Clone complete: $(stat -c %%s /dst/image.raw) bytes"`,
 }
 
 func isJobComplete(job *batchv1.Job) bool {
-	return job.Status.Succeeded > 0
+	if job.Status.Succeeded > 0 {
+		return true
+	}
+	for _, c := range job.Status.Conditions {
+		if c.Type == batchv1.JobComplete && c.Status == corev1.ConditionTrue {
+			return true
+		}
+	}
+	return false
 }
 
 // rootDiskFailure is a root-disk error that retrying will not fix: a Job that
 // has failed for good, or a source that is gone. Every other EnsureRootDiskClone
 // error is progress ("waiting for Bound", "Job in progress").
-type rootDiskFailure struct{ msg string }
+//
+// reason, when set, is the StorageReady reason to report instead of
+// RootDiskCloneFailed (an ownership conflict, an unknown disk state).
+type rootDiskFailure struct {
+	msg    string
+	reason string
+}
 
 func (e *rootDiskFailure) Error() string { return e.msg }
 

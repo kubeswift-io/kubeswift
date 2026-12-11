@@ -663,6 +663,10 @@ func (r *SwiftGuestReconciler) maybeRootDiskFromSourceClone(
 	if perr != nil {
 		return true, nil, perr
 	}
+	// Never use (or replace) a same-named PVC this guest does not control (#1034).
+	if err := r.claimDisk(ctx, guest, &pvc); err != nil {
+		return true, nil, err
+	}
 	if pvc.Status.Phase != corev1.ClaimBound {
 		return true, nil, fmt.Errorf("clone-from-source PVC %s not yet Bound (phase=%s)", cloneName, pvc.Status.Phase)
 	}
