@@ -78,3 +78,13 @@ In the infrastructure namespace, `kubectl get sva -l csi.kubeswift.io/cluster=<c
 lists the attachments, and `kubectl describe sva <name>` says why one is not
 `Attached`. The controller plugin returns that message to the attacher, so it
 also shows in the tenant's `kubectl describe volumeattachment`.
+
+## Testing
+
+`make tenant-csi-test` runs the driver against two real guests without a tenant
+cluster: the controller plugin runs locally as the ServiceAccount from
+`config/csi/infra-controller.yaml`, the node plugin runs inside each guest. It
+checks create, attach, the refusals (foreign PVC, second node, delete while
+attached), a filesystem moved between guests with its data, a raw block volume
+and delete. It needs volume hotplug on, Go, and KVM nodes; set `NODE_A` and
+`NODE_B` to put the guests on different nodes. See `test/storage/tenant-csi.sh`.
