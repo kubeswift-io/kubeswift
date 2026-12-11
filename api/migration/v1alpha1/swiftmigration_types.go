@@ -222,6 +222,15 @@ const (
 	// migration's destination. Operators recycle the guest's pod and
 	// retry. Untyped string (TFU #21).
 	FailureReasonSourceSidecarNotReady FailureReasonCode = "SourceSidecarNotReady"
+
+	// FailureReasonLauncherUpgradeUnsupported — set by Validating-live when
+	// spec.launcher is Upgrade and the guest cannot move to the controller's
+	// current launcher: the source launcher does not report its Cloud
+	// Hypervisor version, the target Cloud Hypervisor is older than the
+	// source's or more than two releases newer, or the source pod predates
+	// the pod shape the current launcher runs in. The guest can still
+	// migrate with launcher: Keep.
+	FailureReasonLauncherUpgradeUnsupported FailureReasonCode = "LauncherUpgradeUnsupported"
 )
 
 // Phase 3a phaseDetail vocabulary additions (live mode only). These
@@ -280,6 +289,29 @@ type SwiftMigrationTarget struct {
 	// breaking API change.
 	// +optional
 	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
+}
+
+// SwiftMigrationLauncher selects the destination launcher of a live migration.
+type SwiftMigrationLauncher string
+
+const (
+	// SwiftMigrationLauncherKeep keeps the source launcher (images copied).
+	SwiftMigrationLauncherKeep SwiftMigrationLauncher = "Keep"
+	// SwiftMigrationLauncherUpgrade moves the guest to the controller's
+	// current launcher image.
+	SwiftMigrationLauncherUpgrade SwiftMigrationLauncher = "Upgrade"
+)
+
+// LauncherUpgradeStatus records a launcher move.
+type LauncherUpgradeStatus struct {
+	// FromImage is the source launcher image.
+	FromImage string `json:"fromImage"`
+	// ToImage is the destination launcher image.
+	ToImage string `json:"toImage"`
+	// FromHypervisorVersion is the source's Cloud Hypervisor version.
+	FromHypervisorVersion string `json:"fromHypervisorVersion"`
+	// ToHypervisorVersion is the destination's Cloud Hypervisor version.
+	ToHypervisorVersion string `json:"toHypervisorVersion"`
 }
 
 // SwiftMigrationSpec defines the desired state of a SwiftMigration.
@@ -350,6 +382,21 @@ type SwiftMigrationSpec struct {
 	// controller writes IPWillChange=True for visibility.
 	// +optional
 	AllowIPChange bool `json:"allowIPChange,omitempty"`
+	// Launcher selects the launcher the guest runs on the destination
+	// (mode live). Keep (the default) copies the source launcher pod, images
+	// included: the guest stays on the swiftletd and Cloud Hypervisor it
+	// started with. Upgrade moves it to the controller's current launcher
+	// image, carrying a Cloud Hypervisor or swiftletd update to a running
+	// guest. Cloud Hypervisor receives live migrations from its own release
+	// and the two before it; a source outside that range, or one that does
+	// not report its version (launchers before v0.23.0), fails the migration
+	// at Validating with LauncherUpgradeUnsupported (it does not fall back to
+	// Keep). An offline migration always starts the current launcher, so the
+	// field matters for live migrations only.
+	// +kubebuilder:validation:Enum=Keep;Upgrade
+	// +kubebuilder:default=Keep
+	// +optional
+	Launcher SwiftMigrationLauncher `json:"launcher,omitempty"`
 	// CancelRequested triggers controller-side cancellation of an in-flight
 	// migration without deleting the SwiftMigration CR. Honored only in
 	// pre-cutover phases (Pending, Validating, Preparing, StopAndCopy
@@ -539,9 +586,16 @@ type SwiftMigrationStatus struct {
 	// modes are simpler and FailureMessage alone is sufficient. Live
 	// mode uses this enum to give the operator a stable taxonomy
 	// for `kubectl get swiftmigration` output and dashboard alerting.
-	// +kubebuilder:validation:Enum=Cancelled;PodTerminated;SourcePodReplaced;Timeout;Other;EligibilityMismatch;DstScheduleFailed;DstNeverReady;ReceiveDisconnect;RpcError;ImageTagMismatch;DstPodConflict;MigrationIdentityNotReady;SourceSidecarNotReady
+	// +kubebuilder:validation:Enum=Cancelled;PodTerminated;SourcePodReplaced;Timeout;Other;EligibilityMismatch;DstScheduleFailed;DstNeverReady;ReceiveDisconnect;RpcError;ImageTagMismatch;DstPodConflict;MigrationIdentityNotReady;SourceSidecarNotReady;LauncherUpgradeUnsupported
 	// +optional
 	FailureReason FailureReasonCode `json:"failureReason,omitempty"`
+	// LauncherUpgrade records the launcher move chosen at Validating for
+	// spec.launcher Upgrade: the source and destination launcher images and
+	// Cloud Hypervisor versions. The destination pod is built against
+	// ToImage, recorded here so a controller upgrade during the migration
+	// does not change it.
+	// +optional
+	LauncherUpgrade *LauncherUpgradeStatus `json:"launcherUpgrade,omitempty"`
 	// SourcePodUID is the source launcher pod's UID at Validating-phase
 	// entry. Used by F4.2's UID-change failure detection: at every
 	// reconcile in pre-cutover phases, the controller compares the

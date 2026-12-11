@@ -133,6 +133,24 @@ spec:
                 required:
                 - name
                 type: object
+              launcher:
+                default: Keep
+                description: |-
+                  Launcher selects the launcher the guest runs on the destination
+                  (mode live). Keep (the default) copies the source launcher pod, images
+                  included: the guest stays on the swiftletd and Cloud Hypervisor it
+                  started with. Upgrade moves it to the controller's current launcher
+                  image, carrying a Cloud Hypervisor or swiftletd update to a running
+                  guest. Cloud Hypervisor receives live migrations from its own release
+                  and the two before it; a source outside that range, or one that does
+                  not report its version (launchers before v0.23.0), fails the migration
+                  at Validating with LauncherUpgradeUnsupported (it does not fall back to
+                  Keep). An offline migration always starts the current launcher, so the
+                  field matters for live migrations only.
+                enum:
+                - Keep
+                - Upgrade
+                type: string
               mode:
                 default: auto
                 description: |-
@@ -404,7 +422,36 @@ spec:
                 - DstPodConflict
                 - MigrationIdentityNotReady
                 - SourceSidecarNotReady
+                - LauncherUpgradeUnsupported
                 type: string
+              launcherUpgrade:
+                description: |-
+                  LauncherUpgrade records the launcher move chosen at Validating for
+                  spec.launcher Upgrade: the source and destination launcher images and
+                  Cloud Hypervisor versions. The destination pod is built against
+                  ToImage, recorded here so a controller upgrade during the migration
+                  does not change it.
+                properties:
+                  fromHypervisorVersion:
+                    description: FromHypervisorVersion is the source's Cloud Hypervisor
+                      version.
+                    type: string
+                  fromImage:
+                    description: FromImage is the source launcher image.
+                    type: string
+                  toHypervisorVersion:
+                    description: ToHypervisorVersion is the destination's Cloud Hypervisor
+                      version.
+                    type: string
+                  toImage:
+                    description: ToImage is the destination launcher image.
+                    type: string
+                required:
+                - fromHypervisorVersion
+                - fromImage
+                - toHypervisorVersion
+                - toImage
+                type: object
               mode:
                 description: |-
                   Mode is the resolved migration mode. In Phase 1 this is always offline

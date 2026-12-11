@@ -54,3 +54,29 @@ func majorMinor(s string) (int, int, bool) {
 	}
 	return major, minor, true
 }
+
+// LiveUpgradeRefusal says why a guest running Cloud Hypervisor srcVersion
+// cannot live-migrate into a launcher running dstVersion, or "" when it can
+// (#866). Cloud Hypervisor receives live migrations from its own release and
+// the two before it (n-2), never from a later one. Unlike a snapshot restore,
+// an unknown source version IS refused: the stream would fail mid-transfer,
+// and the guest can always migrate on its own launcher instead.
+func LiveUpgradeRefusal(srcVersion, dstVersion string) string {
+	sMajor, sMinor, sok := majorMinor(srcVersion)
+	dMajor, dMinor, dok := majorMinor(dstVersion)
+	switch {
+	case !sok:
+		return fmt.Sprintf("the source launcher does not report its Cloud Hypervisor version (%q; launchers before v0.23.0 do not); "+
+			"migrate with launcher: Keep, or restart the guest to move it to the current launcher", srcVersion)
+	case !dok:
+		return fmt.Sprintf("the current launcher's Cloud Hypervisor version %q cannot be parsed", dstVersion)
+	case sMajor > dMajor || (sMajor == dMajor && sMinor > dMinor):
+		return fmt.Sprintf("the guest runs Cloud Hypervisor %s and the current launcher runs the older %s; "+
+			"Cloud Hypervisor never receives a migration from a later release", srcVersion, dstVersion)
+	case dMajor-sMajor > 2:
+		return fmt.Sprintf("the guest runs Cloud Hypervisor %s and the current launcher runs %s; "+
+			"Cloud Hypervisor receives live migrations only from its own and the two previous releases; "+
+			"restart the guest to move it to the current launcher", srcVersion, dstVersion)
+	}
+	return ""
+}

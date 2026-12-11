@@ -50,6 +50,19 @@ All notable changes to KubeSwift are documented here.
   console and port bridges in a launcher container; `kubeswift-pod-mode-exec-gate`
   now covers only the pod-mode namespace.
 
+### Added
+
+- Live migration can move a running guest to the controller's current
+  launcher (#866): `SwiftMigration.spec.launcher: Keep | Upgrade` (default
+  `Keep`, today's behaviour) and `swiftctl migrate --upgrade-launcher`. The
+  destination is the verified copy of the source pod with the launcher
+  containers on the current image, so a Cloud Hypervisor or swiftletd update
+  reaches a guest without a restart. Refused at Validating
+  (`LauncherUpgradeUnsupported`) when the source does not report its Cloud
+  Hypervisor version, runs a newer one, or is more than two releases older.
+  `status.launcherUpgrade` records the move; Event `LauncherUpgraded`. New
+  launcher pods carry `kubeswift.io/launcher-pod-schema`.
+
 ### Fixed
 
 - A guest that exposes a port (`spec.network.ports`) can now reach other

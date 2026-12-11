@@ -117,3 +117,24 @@ const (
 	// this parent) — see internal/controller/swiftguest/restore.go.
 	SnapshotsHostPath = "/var/lib/kubeswift/snapshots"
 )
+
+// PodAnnotationLauncherPodSchema is the shape of a launcher pod, as the
+// controller that built it numbers it. A live migration with launcher:
+// Upgrade copies the source pod and swaps in the current launcher image
+// (#866), so the current swiftletd must run in a pod an older controller
+// shaped. Pods without the annotation (built before v0.32.0) are schema 0.
+const PodAnnotationLauncherPodSchema = "kubeswift.io/launcher-pod-schema"
+
+// LauncherPodSchema is the schema of the launcher pods this controller
+// builds. Bump it when a launcher pod's shape changes in a way an older
+// swiftletd, or a newer one run in an older pod, would not understand (an
+// env var, mount, intent format or annotation it depends on), and raise
+// MinUpgradableLauncherPodSchema to the oldest shape the current launcher
+// still runs in.
+const LauncherPodSchema = 1
+
+// MinUpgradableLauncherPodSchema is the oldest launcher pod schema the
+// current launcher image runs in. 0 admits every pod back to the oldest
+// supported source (launchers that report their Cloud Hypervisor version,
+// v0.23.0+).
+const MinUpgradableLauncherPodSchema = 0

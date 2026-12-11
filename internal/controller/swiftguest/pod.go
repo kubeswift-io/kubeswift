@@ -3,6 +3,7 @@ package swiftguest
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -390,13 +391,11 @@ func dataDiskDevices(rg *resolved.ResolvedGuest) []corev1.VolumeDevice {
 // podAnnotations returns the base annotations for a launcher pod,
 // including the Multus networks annotation if secondary NICs are configured.
 func podAnnotations(guest *swiftv1alpha1.SwiftGuest) map[string]string {
-	multus := BuildMultusAnnotation(guest)
-	if multus == "" {
-		return nil
+	ann := map[string]string{PodAnnotationLauncherPodSchema: strconv.Itoa(LauncherPodSchema)}
+	if multus := BuildMultusAnnotation(guest); multus != "" {
+		ann[MultusAnnotationKey] = multus
 	}
-	return map[string]string{
-		MultusAnnotationKey: multus,
-	}
+	return ann
 }
 
 // podLabels builds the launcher pod's labels. Every pod carries the per-guest

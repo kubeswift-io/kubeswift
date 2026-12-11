@@ -33,6 +33,7 @@ var (
 	migrateTimeout       time.Duration
 	migrateTTL           time.Duration
 	migrateCheck         bool
+	migrateUpgrade       bool
 	migrationListAllNS   bool
 )
 
@@ -67,11 +68,18 @@ error.
 Default node-local-bridge networking does not preserve guest IPs
 across nodes. Pass --allow-ip-change to acknowledge and proceed,
 or attach the guest to a multi-node network (Multus + macvlan or
-OVN-K layer-2) for IP preservation.`,
+OVN-K layer-2) for IP preservation.
+
+--upgrade-launcher moves the guest to the controller's current launcher
+(swiftletd + Cloud Hypervisor) on the way, without a restart. Cloud
+Hypervisor accepts the stream from its own release and the two before
+it; the migration fails at Validating otherwise, and the guest keeps
+running where it is.`,
 	Example: `  swiftctl migrate db --to worker-3
   swiftctl migrate db --to worker-3 --check   # preflight only, creates nothing
   swiftctl migrate web --to worker-3 --preferred-mode live --allow-ip-change
   swiftctl migrate db --to worker-3 --preferred-mode offline
+  swiftctl migrate db --to worker-3 --preferred-mode live --upgrade-launcher
   swiftctl migrate db --to worker-3 --name db-rebalance-2026-04-28`,
 	Args:         cobra.ExactArgs(1),
 	SilenceUsage: true,
@@ -126,6 +134,8 @@ func init() {
 		"Runaway backstop for the whole migration (e.g. 10m); 0 uses the CRD default of 30m")
 	migrateCmd.Flags().StringVar(&migratePreferredMode, "preferred-mode", "auto",
 		"Migration mode: auto (live when eligible, else offline), live, or offline")
+	migrateCmd.Flags().BoolVar(&migrateUpgrade, "upgrade-launcher", false,
+		"Move the guest to the controller's current launcher (live migration only; spec.launcher: Upgrade)")
 	_ = migrateCmd.MarkFlagRequired("to")
 
 	migrationListCmd.Flags().BoolVarP(&migrationListAllNS, "all-namespaces", "A", false, "List across all namespaces")
@@ -156,6 +166,15 @@ func parsePreferredMode(s string) (migrationv1alpha1.SwiftMigrationMode, error) 
 	default:
 		return "", fmt.Errorf("invalid --preferred-mode %q (must be auto, live, or offline)", s)
 	}
+}
+
+// launcherChoice is spec.launcher for --upgrade-launcher; empty keeps the
+// CRD default (Keep).
+func launcherChoice(upgrade bool) string {
+	if upgrade {
+		return string(migrationv1alpha1.SwiftMigrationLauncherUpgrade)
+	}
+	return ""
 }
 
 func runMigrate(cmd *cobra.Command, args []string) error {
@@ -190,6 +209,7 @@ func runMigrate(cmd *cobra.Command, args []string) error {
 		TargetNode:    migrateTargetNode,
 		Mode:          string(mode),
 		AllowIPChange: migrateAllowIPChange,
+		Launcher:      launcherChoice(migrateUpgrade),
 		Name:          migrateName,
 		Timeout:       migrateTimeout,
 		TTL:           migrateTTL,
@@ -286,6 +306,13 @@ func renderMigrationDescribe(out io.Writer, m *migrationv1alpha1.SwiftMigration,
 	fmt.Fprintf(out, "Mode (spec):    %s\n", emptyDash(string(m.Spec.Mode)))
 	if m.Spec.AllowIPChange {
 		fmt.Fprintf(out, "AllowIPChange:  true\n")
+	}
+	if m.Spec.Launcher != "" {
+		fmt.Fprintf(out, "Launcher:       %s\n", m.Spec.Launcher)
+	}
+	if up := m.Status.LauncherUpgrade; up != nil {
+		fmt.Fprintf(out, "Upgrade:        %s (CH %s) -> %s (CH %s)\n",
+			up.FromImage, up.FromHypervisorVersion, up.ToImage, up.ToHypervisorVersion)
 	}
 	fmt.Fprintf(out, "Phase:          %s\n", m.Status.Phase)
 	if m.Status.PhaseDetail != "" {
