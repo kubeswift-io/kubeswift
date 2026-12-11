@@ -6,17 +6,31 @@ All notable changes to KubeSwift are documented here.
 
 ## [Unreleased]
 
+## [v0.30.2] — 2026-12-11
+
+A guest's existing disk is never written over or deleted by the controller: a deleted seeding Job no longer re-copies the image over a running guest's disk, and a recreated guest no longer deletes its predecessor's preserved disk. Also new sandbox kernels with `CONFIG_PROC_CHILDREN`, and Go and Rust security fixes.
+
+### Upgrade
+
+- **No CRD changed.** Applying `crds/` is harmless but not needed.
+- **No chart values or templates changed.** Images: the same eleven, rebuilt.
+- No launcher restarts: running guests, sandboxes and warm slots keep their launcher pod.
+- Disks provisioned before this release carry no `disk-seed` annotation. The controller records them `done` from their finished seeding Job or from the running launcher that mounts them. A stopped guest whose seeding Job was deleted reports `StorageReady=False/RootDiskStateUnknown` when started, and its disk is left untouched: annotate the PVC `swift.kubeswift.io/disk-seed=done` if it holds the guest's disk, or delete the PVC to provision a new one.
+- The new kernels are opt-in: point a SwiftKernel at `kernels/sandbox:6.6.26` / `kernels/gpu-sandbox:6.6.16` to get them. A GPU image built for `ksabi1` must be rebuilt for `gpu-sandbox:6.6.16` (see Changed).
+
+### Security
+
+- Go 1.26.12 (module) / 1.27.5 (builder) and `golang.org/x/net` 0.64.0: GO-2026-7037, GO-2026-7039, GO-2026-7049, GO-2026-7051, GO-2026-7052 (`net/http`, `mime/multipart`, `x/net`) (#1035).
+- `serde_json` 1.0.157: RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659; `rustix` 1.1.6: RUSTSEC-2026-0486 (#1035).
+
 ### Fixed
 
 - **A guest's existing disk is never seeded again or deleted** (#1033, #1034). A disk PVC is written by its seeding Job (root-disk copy, image data-disk copy, full-state OCI download) only while the PVC's new `swift.kubeswift.io/disk-seed` annotation says `pending`; the Job records the PVC's UID and its success marks that PVC `done`. Deleting a finished seeding Job used to make the controller run it again, copying the image over the disk of a running guest. A PVC at a guest's disk name that the guest does not control is no longer deleted ("deleted orphaned clone PVC, will recreate"): a previous same-named guest's disk waits for garbage collection, anything else is reported as `StorageReady=False/RootDiskConflict` and left alone. To start a guest from such a preserved disk, remove the PVC's ownerReferences and annotate it `swift.kubeswift.io/adopt-by-guest=<guest>`; to give the guest a new disk, delete the PVC.
 
-### Upgrade
-
-- Disks provisioned before this release carry no `disk-seed` annotation. The controller records them `done` from their finished seeding Job or from the running launcher that mounts them. A stopped guest whose seeding Job was deleted reports `StorageReady=False/RootDiskStateUnknown` when started, and its disk is left untouched: annotate the PVC `swift.kubeswift.io/disk-seed=done` if it holds the guest's disk, or delete the PVC to provision a new one.
-
 ### Changed
 
 - **Sandbox kernels enable `CONFIG_PROC_CHILDREN`** (`/proc/<pid>/task/<tid>/children`), which in-guest supervisors such as OpenShell's sandbox runtime use to find and reap orphaned workload processes. This changes the gpu-sandbox config, so its module ABI epoch moves to `ksabi2`: GPU images must rebuild their NVIDIA modules (and relabel `io.kubeswift.gpu-sandbox.module-abi=6.6.158-ksabi2`) for `kernels/gpu-sandbox:6.6.16`. Published as **`kernels/sandbox:6.6.26` / `kernels/gpu-sandbox:6.6.16`** (Linux 6.6.158; the guest agent is built with Go 1.26.12); a GPU image built for `ksabi1` is refused on 6.6.16 with `KernelModuleABIMismatch`, so stay on `gpu-sandbox:6.6.15` until it is rebuilt.
+- Dependencies: Kubernetes libraries 0.37.3 (#1027), Go modules incl. `go-oidc` 3.22.0 and `x/sys` 0.51.0 (#1038), Rust crates incl. `rustls` 0.23.48 and `h2` 0.4.21 (#1036), `debian:bookworm-slim` and `rust:1.100.1` base images (#1037), CI actions (#1024, #1026, #1030).
 
 ## [v0.30.1] — 2026-11-30
 
