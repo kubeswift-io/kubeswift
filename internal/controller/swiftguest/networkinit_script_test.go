@@ -236,3 +236,101 @@ func TestNetworkInit_PrimaryNADIgnoresIPAMGatewayOutsideSubnet(t *testing.T) {
 		t.Errorf("NAD_GW = %q, want empty for a gateway outside %s", got, netInitNADCIDR)
 	}
 }
+
+// fakeIPTables logs every iptables call.
+const fakeIPTables = `#!/bin/sh
+echo "$*" >> "$IPTABLES_LOG"
+exit 0
+`
+
+// shellFunc returns the definition of the top-level function name in script.
+func shellFunc(t *testing.T, script, name string) string {
+	t.Helper()
+	start := strings.Index(script, "\n"+name+"() {\n")
+	if start < 0 {
+		t.Fatalf("function %s not found in %s", name, networkInitScript)
+	}
+	body := script[start+1:]
+	end := strings.Index(body, "\n}\n")
+	if end < 0 {
+		t.Fatalf("end of function %s not found in %s", name, networkInitScript)
+	}
+	return body[:end+3]
+}
+
+// The service-exposure DNAT matches only traffic arriving on the pod IP (eth0).
+// Without -i, the guest's own outbound traffic to any host on an exposed port
+// entered PREROUTING from the guest bridge and was DNAT'd back to the guest: a
+// control-plane guest exposing 6443 could not reach its own endpoint Service
+// (#1051). setup_exposed_ports runs on its own here: the rest of the primary-NIC
+// path needs root.
+func TestNetworkInit_ExposedPortDNATMatchesOnlyThePodInterface(t *testing.T) {
+	for _, bin := range []string{"sh", "python3"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skipf("%s not available", bin)
+		}
+	}
+	raw, err := os.ReadFile(networkInitScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(raw)
+
+	root := t.TempDir()
+	binDir := filepath.Join(root, "bin")
+	intentPath := filepath.Join(root, "runtime-intent.json")
+	iptablesLog := filepath.Join(root, "iptables.log")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"ip": fakeIP, "iptables": fakeIPTables} {
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	intent, err := json.Marshal(runtimeintent.RuntimeIntent{
+		GuestID: netInitGuestID,
+		Network: true,
+		Ports: []runtimeintent.PortIntent{
+			{Name: "apiserver", Port: 6443, TargetPort: 6443},
+			{Name: "dns", Port: 53, TargetPort: 5353, Protocol: "udp"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(intentPath, intent, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	driver := "set -e\n" +
+		"INTENT_PATH=\"$KUBESWIFT_INTENT_PATH\"\n" +
+		"RUN_DIR=\"$KUBESWIFT_RUN_DIR\"\n" +
+		shellFunc(t, script, "guest_run_dir") +
+		shellFunc(t, script, "setup_exposed_ports") +
+		"setup_exposed_ports br0\n"
+	cmd := exec.Command("sh", "-c", driver)
+	cmd.Env = append(os.Environ(),
+		"PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"KUBESWIFT_INTENT_PATH="+intentPath,
+		"KUBESWIFT_RUN_DIR="+filepath.Join(root, "run"),
+		"IP_LOG="+filepath.Join(root, "ip.log"),
+		"IPTABLES_LOG="+iptablesLog,
+		"FAKE_NAD_CIDR=192.168.99.1/24",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("setup_exposed_ports failed: %v\n%s", err, out)
+	}
+	logBytes, err := os.ReadFile(iptablesLog)
+	if err != nil {
+		t.Fatalf("iptables was never called: %v", err)
+	}
+	got := strings.Split(strings.TrimSpace(string(logBytes)), "\n")
+	want := []string{
+		"-t nat -A PREROUTING -i eth0 -p tcp --dport 6443 -j DNAT --to-destination 192.168.99.10:6443",
+		"-t nat -A PREROUTING -i eth0 -p udp --dport 53 -j DNAT --to-destination 192.168.99.10:5353",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("iptables calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

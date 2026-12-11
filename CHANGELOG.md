@@ -6,6 +6,17 @@ All notable changes to KubeSwift are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- A guest that exposes a port (`spec.network.ports`) can now reach other
+  hosts on that port number (#1051). The launcher's DNAT for an exposed port
+  matched every packet to that port, including the guest's own outbound
+  traffic, which it sent straight back to the guest. A Cluster API control-plane
+  guest exposing 6443 could not reach its own control-plane endpoint Service,
+  so `kubeadm init` failed at `upload-config`. The DNAT now matches only traffic
+  arriving on the pod IP (`-i eth0`). It takes effect on a guest's next launcher
+  start.
+
 ### Changed
 
 - Release candidates build and sign `kubeswift-gateway` like stable releases

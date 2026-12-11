@@ -381,8 +381,12 @@ setup_primary_nic() {
 
 # setup_exposed_ports installs the service-exposure DNAT for the primary
 # (nat-bound) NIC. For each intent.ports[] entry it adds
-#   PREROUTING -p <proto> --dport <port> -j DNAT --to <vmIP>:<targetPort>
-# where <vmIP> is the pinned primary VM IP (.10 of the bridge subnet, matching
+#   PREROUTING -i eth0 -p <proto> --dport <port> -j DNAT --to <vmIP>:<targetPort>
+# The rule matches only traffic arriving on eth0, the pod IP. Without -i, the
+# guest's own outbound traffic to any host on that port (entering PREROUTING
+# from the guest bridge) was DNAT'd back to the guest itself: a control-plane
+# guest exposing 6443 could not reach its own endpoint Service (#1051).
+# <vmIP> is the pinned primary VM IP (.10 of the bridge subnet, matching
 # the launcher entrypoint's dnsmasq range_start). It hands that pinned IP to the
 # entrypoint via expose.env so dnsmasq serves a single-address lease (the IP is
 # then deterministic, so the DNAT target is correct -- no silent failure).
@@ -415,7 +419,7 @@ for p in intent.get('ports', []):
 
     echo "$ports" | while read -r proto port tport; do
         [ -z "$port" ] && continue
-        iptables -t nat -A PREROUTING -p "$proto" --dport "$port" \
+        iptables -t nat -A PREROUTING -i eth0 -p "$proto" --dport "$port" \
             -j DNAT --to-destination "$vm_ip:$tport"
         echo "Exposed port DNAT: $proto/$port -> $vm_ip:$tport"
     done
