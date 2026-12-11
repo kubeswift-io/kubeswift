@@ -333,7 +333,8 @@ jobs:
           echo "${{ steps.refs.outputs.list }}" | while read -r ref; do
             [ -n "$ref" ] || continue
             echo "signing $ref"
-            cosign sign "$ref"
+            # Rekor answers some uploads 500; see hack/retry.sh.
+            ./hack/retry.sh 6 cosign sign "$ref"
           done
 
       # VERIFY WHAT WE JUST SIGNED — the point of Phase 5 (#466).
@@ -417,7 +418,7 @@ jobs:
       - name: Sign chart (cosign keyless)
         env:
           COSIGN_YES: "true"
-        run: cosign sign "ghcr.io/kubeswift-io/charts/kubeswift@${{ steps.chart.outputs.digest }}"
+        run: ./hack/retry.sh 6 cosign sign "ghcr.io/kubeswift-io/charts/kubeswift@${{ steps.chart.outputs.digest }}"
 
   github-release:
     if: "!contains(github.ref_name, '-rc')"
@@ -466,7 +467,7 @@ jobs:
         env:
           COSIGN_YES: "true"
         run: |
-          cosign sign-blob \
+          ./hack/retry.sh 6 cosign sign-blob \
             --output-signature dist/SHA256SUMS.sig \
             --output-certificate dist/SHA256SUMS.pem \
             dist/SHA256SUMS

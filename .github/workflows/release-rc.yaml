@@ -314,7 +314,8 @@ jobs:
           echo "${{ steps.refs.outputs.list }}" | while read -r ref; do
             [ -n "$ref" ] || continue
             echo "signing $ref"
-            cosign sign "$ref"
+            # Rekor answers some uploads 500; see hack/retry.sh.
+            ./hack/retry.sh 6 cosign sign "$ref"
           done
 
       # An RC is what someone installs to test an upgrade before it ships. If
@@ -358,7 +359,7 @@ jobs:
       - name: Sign chart (cosign keyless)
         env:
           COSIGN_YES: "true"
-        run: cosign sign "ghcr.io/kubeswift-io/charts/kubeswift@${{ steps.chart.outputs.digest }}"
+        run: ./hack/retry.sh 6 cosign sign "ghcr.io/kubeswift-io/charts/kubeswift@${{ steps.chart.outputs.digest }}"
 
       # Create the GitHub pre-release so RC tags are visible on the Releases
       # page (previously only release-stable.yaml created releases; RC releases

@@ -47,6 +47,9 @@ Hot-plugged volumes grow up (#645 phases 2 and 3): a guest with hot-plugged Read
 - The release-candidate workflow signs with the same pinned cosign v2.6.5 as
   the release workflow. It had been taking the newest cosign (3.x), which stores
   signatures under a different tag.
+- The release workflows retry each cosign signing call (`hack/retry.sh`, up to
+  six attempts with backoff). Sigstore's public Rekor log answered some uploads
+  with HTTP 500 and failed v0.31.0-rc.1 and rc.2 after their images were pushed.
 
 ## [v0.30.2] — 2026-12-11
 
