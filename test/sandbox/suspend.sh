@@ -31,7 +31,7 @@
 set -euo pipefail
 
 NS="${NS:-sandbox-suspend}"
-KERNEL_IMAGE="${KERNEL_IMAGE:-ghcr.io/kubeswift-io/kubeswift/kernels/sandbox:6.6.25}"
+KERNEL_IMAGE="${KERNEL_IMAGE:-ghcr.io/kubeswift-io/kubeswift/kernels/sandbox:6.6.26}"
 IMAGE="${IMAGE:-docker.io/library/busybox:1.37.0}"
 TIMEOUT="${TIMEOUT:-180}"
 # How long a sandbox stays suspended before it is resumed: long enough that
