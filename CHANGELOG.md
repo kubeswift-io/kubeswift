@@ -6,6 +6,12 @@ All notable changes to KubeSwift are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Release candidates build and sign `kubeswift-gateway` like stable releases
+  (the last part of #512). An RC chart with the gateway enabled pulled a
+  gateway tag that was never published.
+
 ## [v0.31.0] — 2026-12-11
 
 Hot-plugged volumes grow up (#645 phases 2 and 3): a guest with hot-plugged ReadWriteMany Block volumes can be live-migrated, and a Kubernetes cluster running inside SwiftGuests can have persistent volumes from the infrastructure cluster's storage through the new tenant CSI driver `csi.kubeswift.io`.

@@ -240,6 +240,24 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Build and push kubeswift-gateway
+        id: build-gateway
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./images/kubeswift-gateway/Containerfile
+          push: true
+          provenance: mode=max
+          sbom: true
+          tags: |
+            ${{ env.IMAGE_PREFIX }}/kubeswift-gateway:${{ steps.version.outputs.tag }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+            GIT_COMMIT=${{ steps.version.outputs.git_commit }}
+            BUILD_DATE=${{ steps.version.outputs.build_date }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
       # Tenant CSI driver csi.kubeswift.io (controller + node plugin, one image).
       - name: Build and push kubeswift-csi
         id: build-csi
@@ -284,9 +302,9 @@ jobs:
       # release-stable, where it had shipped an unsigned image for five
       # releases. Deriving both steps from one list is what stops it recurring.
       #
-      # NOTE this list is 9, not stable's 10 — release-rc does not build
-      # kubeswift-gateway at all. That difference predates this change and is
-      # left alone here; whether RC should build the gateway is #512.
+      # Same images as release-stable. The gateway was missing until v0.31.0,
+      # so an RC chart installed with defaults pulled a gateway tag that did
+      # not exist.
       - name: Collect image refs
         id: refs
         run: |
@@ -298,6 +316,7 @@ jobs:
             echo "${{ env.IMAGE_PREFIX }}/snapshot-oras@${{ steps.build-snapshot-oras.outputs.digest }}"
             echo "${{ env.IMAGE_PREFIX }}/kubeswift-dra-driver@${{ steps.build-dra-driver.outputs.digest }}"
             echo "${{ env.IMAGE_PREFIX }}/sandbox-materialize@${{ steps.build-sandbox-materialize.outputs.digest }}"
+            echo "${{ env.IMAGE_PREFIX }}/kubeswift-gateway@${{ steps.build-gateway.outputs.digest }}"
             echo "${{ env.IMAGE_PREFIX }}/swiftletd@${{ steps.build-swiftletd.outputs.digest }}"
             echo "${{ env.IMAGE_PREFIX }}/migration-stunnel@${{ steps.build-migration-stunnel.outputs.digest }}"
             echo "${{ env.IMAGE_PREFIX }}/egress-conformance@${{ steps.build-egress-conformance.outputs.digest }}"
@@ -388,7 +407,7 @@ jobs:
 
             ## Images
 
-            All nine are signed, and verified by this workflow before the
+            All twelve are signed, and verified by this workflow before the
             pre-release is published.
 
             - `ghcr.io/kubeswift-io/kubeswift/controller-manager:${{ steps.version.outputs.tag }}`
@@ -401,6 +420,7 @@ jobs:
             - `ghcr.io/kubeswift-io/kubeswift/sandbox-materialize:${{ steps.version.outputs.tag }}`
             - `ghcr.io/kubeswift-io/kubeswift/egress-conformance:${{ steps.version.outputs.tag }}`
             - `ghcr.io/kubeswift-io/kubeswift/pod-shim:${{ steps.version.outputs.tag }}`
+            - `ghcr.io/kubeswift-io/kubeswift/kubeswift-gateway:${{ steps.version.outputs.tag }}`
             - `ghcr.io/kubeswift-io/kubeswift/kubeswift-csi:${{ steps.version.outputs.tag }}`
 
             ## Supply chain
