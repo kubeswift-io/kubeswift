@@ -9,6 +9,23 @@ import (
 	swiftv1alpha1 "github.com/kubeswift-io/kubeswift/api/swift/v1alpha1"
 )
 
+// GuestAttachments returns the guest's SwiftVolumeAttachments, deleting or
+// not, oldest first.
+func GuestAttachments(ctx context.Context, c client.Reader, namespace, guest string) ([]swiftv1alpha1.SwiftVolumeAttachment, error) {
+	var svas swiftv1alpha1.SwiftVolumeAttachmentList
+	if err := c.List(ctx, &svas, client.InNamespace(namespace)); err != nil {
+		return nil, fmt.Errorf("list SwiftVolumeAttachments: %w", err)
+	}
+	out := make([]swiftv1alpha1.SwiftVolumeAttachment, 0, len(svas.Items))
+	for i := range svas.Items {
+		if svas.Items[i].Spec.GuestRef.Name == guest {
+			out = append(out, svas.Items[i])
+		}
+	}
+	SortAttachments(out)
+	return out, nil
+}
+
 // GuestAttachment returns the name of a SwiftVolumeAttachment of the guest,
 // deleting or not, or "" when it has none. The features that cannot carry a
 // hot-plugged disk (live migration, memory snapshots) refuse a guest that has

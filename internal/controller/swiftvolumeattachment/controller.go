@@ -9,7 +9,10 @@
 // The one safety rule: an attachment pod on the launcher's node is deleted
 // only once the launcher has reported, for the set now on its pod, that it
 // does not hold the volume (or the launcher is not running). Deleting it
-// earlier would take the volume away from a running VM.
+// earlier would take the volume away from a running VM. An attachment pod on
+// another node is deleted only once no other launcher pod of the guest exists
+// there: during a live migration the source (after the cutover) or the
+// destination (until an abort has removed it) may still hold the disk.
 package swiftvolumeattachment
 
 import (
@@ -72,6 +75,28 @@ type launcherView struct {
 	reported map[string]hotplug.Status
 	// settled: the report reflects current.
 	settled bool
+	// migrationNode is the target node of a live migration of the guest
+	// that has not cut over yet; "" otherwise. The volumes are held there too.
+	migrationNode string
+	// migration names that SwiftMigration.
+	migration string
+	// otherLaunchers are the nodes where a launcher pod of the guest other
+	// than pod still exists (a migration's source or destination).
+	otherLaunchers map[string]bool
+}
+
+// node is the launcher pod's node, "" without one.
+func (l *launcherView) node() string {
+	if l.pod == nil {
+		return ""
+	}
+	return l.pod.Spec.NodeName
+}
+
+// mayRelease reports whether an attachment pod on node may be deleted as far
+// as launchers on other nodes go. The launcher's own node is decided by holds.
+func (l *launcherView) mayRelease(node string) bool {
+	return node == l.node() || !l.otherLaunchers[node]
 }
 
 // holds reports whether the launcher may hold the named volume: it is in
@@ -196,15 +221,25 @@ func (r *Reconciler) Reconcile(ctx context.Context, req reconcile.Request) (reco
 }
 
 func (r *Reconciler) launcher(ctx context.Context, guest *swiftv1alpha1.SwiftGuest) (*launcherView, error) {
-	l := &launcherView{current: map[string]hotplug.Volume{}, reported: map[string]hotplug.Status{}, settled: true}
+	l := &launcherView{current: map[string]hotplug.Volume{}, reported: map[string]hotplug.Status{}, settled: true,
+		otherLaunchers: map[string]bool{}}
 	if guest == nil {
 		return l, nil
 	}
 	pod, err := swiftguest.LauncherPod(ctx, r.Client, guest)
-	if err != nil || pod == nil {
+	if err != nil {
 		return l, err
 	}
+	if err := r.otherLaunchers(ctx, guest, pod, l); err != nil {
+		return l, err
+	}
+	if pod == nil {
+		return l, nil
+	}
 	l.pod = pod
+	if err := r.liveMigrationTarget(ctx, guest, l); err != nil {
+		return l, err
+	}
 	l.active = pod.Status.Phase == corev1.PodRunning
 	l.supports = hotplug.HasLauncherFeature(pod.Annotations[launcherFeaturesAnnotation])
 	vols, err := hotplug.DecodeVolumes(pod.Annotations[hotplug.AnnotationVolumes])
@@ -225,6 +260,72 @@ func (r *Reconciler) launcher(ctx context.Context, guest *swiftv1alpha1.SwiftGue
 		l.settled = l.settled && hotplug.Settled(pod.Annotations)
 	}
 	return l, nil
+}
+
+// otherLaunchers records the nodes of the guest's launcher pods other than the
+// current one. A pod counts until it is gone: a terminating launcher's VM may
+// still have the disk open.
+func (r *Reconciler) otherLaunchers(ctx context.Context, guest *swiftv1alpha1.SwiftGuest, current *corev1.Pod, l *launcherView) error {
+	var pods corev1.PodList
+	if err := r.List(ctx, &pods, client.InNamespace(guest.Namespace), client.MatchingLabels{guestLabel: guest.Name}); err != nil {
+		return err
+	}
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if current != nil && p.UID == current.UID {
+			continue
+		}
+		if p.Spec.NodeName == "" || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed || !isLauncherPod(p) {
+			continue
+		}
+		l.otherLaunchers[p.Spec.NodeName] = true
+	}
+	return nil
+}
+
+// isLauncherPod: the guest label is on other pods too (clone and snapshot
+// Jobs); a launcher pod runs a container named launcher.
+func isLauncherPod(p *corev1.Pod) bool {
+	for _, c := range p.Spec.Containers {
+		if c.Name == "launcher" {
+			return true
+		}
+	}
+	return false
+}
+
+// liveMigrationTarget records the guest's migration in progress: an offline
+// one names itself on the guest; a live one does not, so the guest's
+// SwiftMigrations are listed. A live migration moving the guest to another
+// node that has not cut over (the launcher pod is still the source's) sets
+// l.migrationNode: the volumes are held there too.
+func (r *Reconciler) liveMigrationTarget(ctx context.Context, guest *swiftv1alpha1.SwiftGuest, l *launcherView) error {
+	l.migration = guest.Annotations[migrationv1alpha1.AnnotationMigrationInProgress]
+	var migs migrationv1alpha1.SwiftMigrationList
+	if err := r.List(ctx, &migs, client.InNamespace(guest.Namespace)); err != nil {
+		return err
+	}
+	for i := range migs.Items {
+		mig := &migs.Items[i]
+		if mig.Spec.GuestRef.Name != guest.Name {
+			continue
+		}
+		switch mig.Status.Phase {
+		case migrationv1alpha1.SwiftMigrationPhaseCompleted, migrationv1alpha1.SwiftMigrationPhaseFailed, migrationv1alpha1.SwiftMigrationPhaseCancelled:
+			continue
+		}
+		live := mig.Status.Mode == migrationv1alpha1.SwiftMigrationModeLive ||
+			(mig.Status.Mode == "" && mig.Spec.Mode == migrationv1alpha1.SwiftMigrationModeLive)
+		if !live {
+			continue
+		}
+		l.migration = mig.Name
+		if target := mig.Spec.Target.NodeName; target != "" && target != l.node() {
+			l.migrationNode = target
+		}
+		return nil
+	}
+	return nil
 }
 
 // reconcileOne decides one attachment and updates its status in place.
@@ -275,15 +376,15 @@ func (r *Reconciler) reconcileOne(
 		case !l.supports:
 			reason, msg = swiftv1alpha1.VolumeAttachmentReasonLauncherUnsupported,
 				fmt.Sprintf("the launcher of SwiftGuest %s does not support hot-plugged volumes (started before the upgrade, or the feature is off); restart the guest", guest.Name)
-		case guest.Annotations[migrationv1alpha1.AnnotationMigrationInProgress] != "" && !inSet:
+		case l.migration != "" && !inSet:
 			reason, msg = swiftv1alpha1.VolumeAttachmentReasonMigrationInProgress,
-				fmt.Sprintf("SwiftMigration %s is moving SwiftGuest %s", guest.Annotations[migrationv1alpha1.AnnotationMigrationInProgress], guest.Name)
+				fmt.Sprintf("SwiftMigration %s is moving SwiftGuest %s", l.migration, guest.Name)
 		}
 	}
 	if reason != "" {
 		// Not plugged in. Free the volume once the launcher does not hold it.
 		if !l.holds(sva.Name) {
-			if _, err := r.syncAttachmentPods(ctx, sva, "", nil); err != nil {
+			if _, err := r.syncAttachmentPods(ctx, sva, nil, nil, l); err != nil {
 				return outcome{}, err
 			}
 		}
@@ -293,10 +394,15 @@ func (r *Reconciler) reconcileOne(
 
 	node := l.pod.Spec.NodeName
 	st.NodeName = node
-	att, err := r.syncAttachmentPods(ctx, sva, node, l.pod)
+	nodes := []string{node}
+	if l.migrationNode != "" {
+		nodes = append(nodes, l.migrationNode)
+	}
+	kept, err := r.syncAttachmentPods(ctx, sva, nodes, l.pod, l)
 	if err != nil {
 		return outcome{}, err
 	}
+	att := kept[node]
 	if att == nil || att.Status.Phase != corev1.PodRunning {
 		what := "being created"
 		if att != nil {
@@ -321,7 +427,7 @@ func (r *Reconciler) reconcileOne(
 	}
 	if m := hotplug.PVRefusal(&pv); m != "" {
 		if !l.holds(sva.Name) {
-			if _, err := r.syncAttachmentPods(ctx, sva, "", nil); err != nil {
+			if _, err := r.syncAttachmentPods(ctx, sva, nil, nil, l); err != nil {
 				return outcome{}, err
 			}
 		}
@@ -367,6 +473,17 @@ func (r *Reconciler) reconcileOne(
 // the launcher has let go of it.
 func (r *Reconciler) detach(ctx context.Context, sva *swiftv1alpha1.SwiftVolumeAttachment, l *launcherView) (outcome, error) {
 	force := sva.Annotations[swiftv1alpha1.AnnotationForceDetach] == "true"
+	if cur, ok := l.current[sva.Name]; ok && l.migrationNode != "" {
+		// The source VM is being sent with the disk, and the destination will
+		// receive it with it: unplugging it now would change the VM's disks
+		// mid-transfer. Keep it, on both nodes, until the migration ends.
+		if _, err := r.syncAttachmentPods(ctx, sva, []string{l.node(), l.migrationNode}, l.pod, l); err != nil {
+			return outcome{}, err
+		}
+		setPhase(sva, swiftv1alpha1.VolumeAttachmentDetaching, swiftv1alpha1.VolumeAttachmentReasonMigrationInProgress,
+			fmt.Sprintf("waiting for SwiftMigration %s to finish before unplugging the disk", l.migration))
+		return outcome{entry: &cur}, nil
+	}
 	if l.holds(sva.Name) {
 		msg := "the launcher is unplugging the disk"
 		rep, ok := l.reported[sva.Name]
@@ -389,11 +506,11 @@ func (r *Reconciler) detach(ctx context.Context, sva *swiftv1alpha1.SwiftVolumeA
 		return outcome{force: force}, nil
 	}
 	setInUse(sva, metav1.ConditionFalse, swiftv1alpha1.VolumeAttachmentReasonNotInUse, "")
-	remaining, err := r.syncAttachmentPods(ctx, sva, "", nil)
+	remaining, err := r.syncAttachmentPods(ctx, sva, nil, nil, l)
 	if err != nil {
 		return outcome{}, err
 	}
-	if remaining != nil || len(sva.Status.AttachmentPods) > 0 {
+	if remaining[""] != nil || len(sva.Status.AttachmentPods) > 0 {
 		setPhase(sva, swiftv1alpha1.VolumeAttachmentDetaching, swiftv1alpha1.VolumeAttachmentReasonDetaching,
 			"removing the volume from the node")
 		return outcome{}, nil
@@ -402,15 +519,20 @@ func (r *Reconciler) detach(ctx context.Context, sva *swiftv1alpha1.SwiftVolumeA
 	return outcome{done: true}, nil
 }
 
-// syncAttachmentPods keeps exactly one attachment pod, on node, and deletes
-// every other pod of the attachment. node "" deletes them all. It returns
-// the kept pod (nil if none yet), or, for node "", a pod still terminating.
+// syncAttachmentPods keeps exactly one attachment pod on each of nodes and
+// deletes every other pod of the attachment, except one on a node where
+// another launcher pod of the guest still exists (l.mayRelease), which stays
+// recorded until that launcher is gone. nil nodes deletes them all. It returns
+// the kept pods by node (a node is missing while its pod is created), or, for
+// nil nodes, a pod still terminating or held under "".
 //
 // A pod counts as the attachment's only if its UID is recorded in
 // status.attachmentPods: the controller records the UID the create returned,
-// and hands only recorded UIDs to the launcher. Anyone who can create pods
-// can make one that claims the attachment as its owner.
-func (r *Reconciler) syncAttachmentPods(ctx context.Context, sva *swiftv1alpha1.SwiftVolumeAttachment, node string, launcher *corev1.Pod) (*corev1.Pod, error) {
+// and hands only recorded UIDs to a launcher. Anyone who can create pods can
+// make one that claims the attachment as its owner.
+func (r *Reconciler) syncAttachmentPods(
+	ctx context.Context, sva *swiftv1alpha1.SwiftVolumeAttachment, nodes []string, launcher *corev1.Pod, l *launcherView,
+) (map[string]*corev1.Pod, error) {
 	var pods corev1.PodList
 	if err := r.List(ctx, &pods, client.InNamespace(sva.Namespace),
 		client.MatchingLabels{swiftv1alpha1.LabelVolumeAttachment: sva.Name}); err != nil {
@@ -420,8 +542,8 @@ func (r *Reconciler) syncAttachmentPods(ctx context.Context, sva *swiftv1alpha1.
 	for i := range pods.Items {
 		byUID[pods.Items[i].UID] = &pods.Items[i]
 	}
-	var kept *corev1.Pod
-	var terminating *corev1.Pod
+	kept := map[string]*corev1.Pod{}
+	var remaining *corev1.Pod
 	recorded := sva.Status.AttachmentPods[:0:0]
 	for _, ap := range sva.Status.AttachmentPods {
 		p, ok := byUID[ap.UID]
@@ -430,19 +552,23 @@ func (r *Reconciler) syncAttachmentPods(ctx context.Context, sva *swiftv1alpha1.
 		}
 		delete(byUID, ap.UID)
 		failed := p.Status.Phase == corev1.PodFailed || p.Status.Phase == corev1.PodSucceeded
-		if node != "" && ap.NodeName == node && kept == nil && !failed && p.DeletionTimestamp.IsZero() {
-			kept = p
+		if slices.Contains(nodes, ap.NodeName) && kept[ap.NodeName] == nil && !failed && p.DeletionTimestamp.IsZero() {
+			kept[ap.NodeName] = p
 			recorded = append(recorded, ap)
 			continue
+		}
+		remaining = p
+		recorded = append(recorded, ap) // until it is gone
+		if !failed && !l.mayRelease(ap.NodeName) {
+			continue // another launcher of the guest on that node may hold the disk
 		}
 		if err := r.deletePod(ctx, p); err != nil {
 			return nil, err
 		}
-		terminating = p
-		recorded = append(recorded, ap) // until it is gone
 	}
 	// Unrecorded pods: orphans of a status write that failed, if they are
-	// ours. A foreign pod with the label is never used; leave it.
+	// ours. No launcher was ever given one. A foreign pod with the label is
+	// never used; leave it.
 	for _, p := range byUID {
 		if metav1.IsControlledBy(p, sva) {
 			if err := r.deletePod(ctx, p); err != nil {
@@ -451,20 +577,26 @@ func (r *Reconciler) syncAttachmentPods(ctx context.Context, sva *swiftv1alpha1.
 		}
 	}
 	sva.Status.AttachmentPods = recorded
-	if node == "" {
-		return terminating, nil
-	}
-	if kept != nil {
+	if len(nodes) == 0 {
+		if remaining != nil {
+			kept[""] = remaining
+		}
 		return kept, nil
 	}
-	pod := buildAttachmentPod(sva, launcher, launcherImage(launcher))
-	if err := r.Create(ctx, pod); err != nil {
-		return nil, fmt.Errorf("create attachment pod: %w", err)
+	for _, node := range nodes {
+		if kept[node] != nil {
+			continue
+		}
+		pod := buildAttachmentPod(sva, launcher, node, launcherImage(launcher))
+		if err := r.Create(ctx, pod); err != nil {
+			return nil, fmt.Errorf("create attachment pod on node %s: %w", node, err)
+		}
+		sva.Status.AttachmentPods = append(sva.Status.AttachmentPods, swiftv1alpha1.VolumeAttachmentPod{
+			Name: pod.Name, UID: pod.UID, NodeName: node,
+		})
+		kept[node] = pod
 	}
-	sva.Status.AttachmentPods = append(sva.Status.AttachmentPods, swiftv1alpha1.VolumeAttachmentPod{
-		Name: pod.Name, UID: pod.UID, NodeName: node,
-	})
-	return pod, nil
+	return kept, nil
 }
 
 func (r *Reconciler) deletePod(ctx context.Context, p *corev1.Pod) error {
@@ -537,6 +669,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			})).
 		Watches(&swiftv1alpha1.SwiftGuest{}, handler.EnqueueRequestsFromMapFunc(r.guestIfAttached)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.podToGuest)).
+		Watches(&migrationv1alpha1.SwiftMigration{}, handler.EnqueueRequestsFromMapFunc(
+			func(ctx context.Context, o client.Object) []reconcile.Request {
+				mig := o.(*migrationv1alpha1.SwiftMigration)
+				return r.ifAttached(ctx, mig.Namespace, mig.Spec.GuestRef.Name)
+			})).
 		Complete(r)
 }
 

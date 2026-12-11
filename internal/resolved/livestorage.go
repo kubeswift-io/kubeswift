@@ -53,7 +53,8 @@ func LiveMigrationStorageError(guest *swiftv1alpha1.SwiftGuest, class *swiftv1al
 //     ReadWriteOnce PVCs today, so they do not qualify.
 //   - A PVC mounted into the launcher as a directory (dataDiskRefs pvcRef
 //     without attachAsDisk, filesystems pvcRef) needs ReadWriteMany.
-//   - A guest with a SwiftVolumeAttachment cannot be live-migrated.
+//   - A hot-plugged volume (SwiftVolumeAttachment) needs ReadWriteMany+Block
+//     and must be Attached, not being plugged in or detached.
 //
 // gate is non-nil, naming the first volume that does not qualify, when the
 // guest cannot be live-migrated; err is a failed read the caller may retry. A
@@ -61,30 +62,8 @@ func LiveMigrationStorageError(guest *swiftv1alpha1.SwiftGuest, class *swiftv1al
 // the SwiftMigration admission webhook and the controller so the two cannot
 // drift.
 func LiveMigrationVolumesError(ctx context.Context, c client.Reader, guest *swiftv1alpha1.SwiftGuest) (gate error, err error) {
-	refuse := func(format string, a ...any) error {
-		return fmt.Errorf("SwiftGuest %q cannot be live-migrated: "+format+
-			"; the source and destination hold every volume at once on two nodes. Use spec.mode=offline", append([]any{guest.Name}, a...)...)
-	}
 	check := func(what, pvcName string, needBlock bool) (error, error) {
-		pvc := &corev1.PersistentVolumeClaim{}
-		if err := c.Get(ctx, types.NamespacedName{Namespace: guest.Namespace, Name: pvcName}, pvc); err != nil {
-			if apierrors.IsNotFound(err) {
-				return refuse("%s PVC %q does not exist", what, pvcName), nil
-			}
-			return nil, fmt.Errorf("get %s PVC %q: %w", what, pvcName, err)
-		}
-		modes := pvc.Status.AccessModes
-		if len(modes) == 0 {
-			modes = pvc.Spec.AccessModes
-		}
-		block := pvc.Spec.VolumeMode != nil && *pvc.Spec.VolumeMode == corev1.PersistentVolumeBlock
-		switch {
-		case !slices.Contains(modes, corev1.ReadWriteMany):
-			return refuse("%s PVC %q is %v, not ReadWriteMany", what, pvcName, modes), nil
-		case needBlock && !block:
-			return refuse("%s PVC %q is volumeMode Filesystem; a disk needs ReadWriteMany+Block", what, pvcName), nil
-		}
-		return nil, nil
+		return checkLivePVC(ctx, c, guest, what, pvcName, needBlock)
 	}
 	if guest.Spec.DataDiskRef != nil {
 		if gate, err := check(`data disk "data"`, BlankDataDiskPVCName(guest.Name, "data"), true); gate != nil || err != nil {
@@ -114,16 +93,68 @@ func LiveMigrationVolumesError(ctx context.Context, c client.Reader, guest *swif
 			return gate, err
 		}
 	}
-	// A hot-plugged volume is not in the launcher pod at all: the destination
-	// would boot without it. Live migration with hot-plugged volumes is not
-	// supported yet; an attachment that is still being deleted counts, since
-	// the guest may hold the disk until it is gone.
-	if name, err := hotplug.GuestAttachment(ctx, c, guest.Namespace, guest.Name); err != nil {
+	return LiveMigrationHotplugError(ctx, c, guest)
+}
+
+// LiveMigrationHotplugError is the part of LiveMigrationVolumesError for
+// hot-plugged volumes, which the migration controller also applies itself
+// (the webhook is optional). A hot-plugged volume is held by an attachment pod
+// on each node, the destination's created for the migration, so its claim
+// needs ReadWriteMany+Block like any other disk. It must be settled: one still
+// being plugged in or unplugged would change the VM's disks mid-transfer.
+func LiveMigrationHotplugError(ctx context.Context, c client.Reader, guest *swiftv1alpha1.SwiftGuest) (gate error, err error) {
+	svas, err := hotplug.GuestAttachments(ctx, c, guest.Namespace, guest.Name)
+	if err != nil {
 		return nil, err
-	} else if name != "" {
-		return fmt.Errorf("SwiftGuest %q cannot be live-migrated: SwiftVolumeAttachment %q hot-plugs a volume into it, "+
-			"and live migration with hot-plugged volumes is not supported yet. Use spec.mode=offline, or delete the attachment first",
-			guest.Name, name), nil
+	}
+	for i := range svas {
+		sva := &svas[i]
+		what := fmt.Sprintf("hot-plugged volume %q (SwiftVolumeAttachment)", sva.Name)
+		switch {
+		case !sva.DeletionTimestamp.IsZero():
+			return liveRefusal(guest, "%s is being detached; wait until it is gone", what), nil
+		case sva.Status.Phase != swiftv1alpha1.VolumeAttachmentAttached:
+			return liveRefusal(guest, "%s is %s, not Attached; wait until it is attached, or delete it", what, phaseOrPending(sva.Status.Phase)), nil
+		}
+		if gate, err := checkLivePVC(ctx, c, guest, what, sva.Spec.PVCRef.Name, true); gate != nil || err != nil {
+			return gate, err
+		}
+	}
+	return nil, nil
+}
+
+func phaseOrPending(p swiftv1alpha1.VolumeAttachmentPhase) string {
+	if p == "" {
+		return string(swiftv1alpha1.VolumeAttachmentPending)
+	}
+	return string(p)
+}
+
+func liveRefusal(guest *swiftv1alpha1.SwiftGuest, format string, a ...any) error {
+	return fmt.Errorf("SwiftGuest %q cannot be live-migrated: "+format+
+		"; the source and destination hold every volume at once on two nodes. Use spec.mode=offline", append([]any{guest.Name}, a...)...)
+}
+
+// checkLivePVC applies the live-migration rule to one claim: ReadWriteMany,
+// and Block when needBlock.
+func checkLivePVC(ctx context.Context, c client.Reader, guest *swiftv1alpha1.SwiftGuest, what, pvcName string, needBlock bool) (gate error, err error) {
+	pvc := &corev1.PersistentVolumeClaim{}
+	if err := c.Get(ctx, types.NamespacedName{Namespace: guest.Namespace, Name: pvcName}, pvc); err != nil {
+		if apierrors.IsNotFound(err) {
+			return liveRefusal(guest, "%s PVC %q does not exist", what, pvcName), nil
+		}
+		return nil, fmt.Errorf("get %s PVC %q: %w", what, pvcName, err)
+	}
+	modes := pvc.Status.AccessModes
+	if len(modes) == 0 {
+		modes = pvc.Spec.AccessModes
+	}
+	block := pvc.Spec.VolumeMode != nil && *pvc.Spec.VolumeMode == corev1.PersistentVolumeBlock
+	switch {
+	case !slices.Contains(modes, corev1.ReadWriteMany):
+		return liveRefusal(guest, "%s PVC %q is %v, not ReadWriteMany", what, pvcName, modes), nil
+	case needBlock && !block:
+		return liveRefusal(guest, "%s PVC %q is volumeMode Filesystem; a disk needs ReadWriteMany+Block", what, pvcName), nil
 	}
 	return nil, nil
 }

@@ -89,10 +89,18 @@ func TestLiveMigrationVolumesError(t *testing.T) {
 			s.KernelRef = &corev1.LocalObjectReference{Name: "k"}
 			s.DataDiskRefs = []swiftv1alpha1.DataDiskRef{blank("scratch")}
 		}, []client.Object{livePVC(BlankDataDiskPVCName("g", "scratch"), corev1.ReadWriteOnce, true)}, `data disk "scratch"`},
-		{"a volume attachment for the guest", func(s *swiftv1alpha1.SwiftGuestSpec) {},
-			[]client.Object{sva("data", "g")}, `SwiftVolumeAttachment "data"`},
+		{"a pending volume attachment for the guest", func(s *swiftv1alpha1.SwiftGuestSpec) {},
+			[]client.Object{sva("data", "g", ""), livePVC("pvc", corev1.ReadWriteMany, true)}, `hot-plugged volume "data" (SwiftVolumeAttachment) is Pending`},
+		{"a detaching volume attachment for the guest", func(s *swiftv1alpha1.SwiftGuestSpec) {},
+			[]client.Object{deleting(sva("data", "g", swiftv1alpha1.VolumeAttachmentAttached)), livePVC("pvc", corev1.ReadWriteMany, true)}, `"data" (SwiftVolumeAttachment) is being detached`},
+		{"an attached volume attachment on an RWO claim", func(s *swiftv1alpha1.SwiftGuestSpec) {},
+			[]client.Object{sva("data", "g", swiftv1alpha1.VolumeAttachmentAttached), livePVC("pvc", corev1.ReadWriteOnce, true)}, `not ReadWriteMany`},
+		{"an attached volume attachment on an RWX Filesystem claim", func(s *swiftv1alpha1.SwiftGuestSpec) {},
+			[]client.Object{sva("data", "g", swiftv1alpha1.VolumeAttachmentAttached), livePVC("pvc", corev1.ReadWriteMany, false)}, `volumeMode Filesystem`},
+		{"an attached volume attachment on an RWX Block claim", func(s *swiftv1alpha1.SwiftGuestSpec) {},
+			[]client.Object{sva("data", "g", swiftv1alpha1.VolumeAttachmentAttached), livePVC("pvc", corev1.ReadWriteMany, true)}, ""},
 		{"a volume attachment for another guest", func(s *swiftv1alpha1.SwiftGuestSpec) {},
-			[]client.Object{sva("data", "other")}, ""},
+			[]client.Object{sva("data", "other", "")}, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -131,12 +139,20 @@ func TestLiveMigrationVolumesError_BoundAccessModes(t *testing.T) {
 	}
 }
 
-func sva(name, guest string) *swiftv1alpha1.SwiftVolumeAttachment {
+func sva(name, guest string, phase swiftv1alpha1.VolumeAttachmentPhase) *swiftv1alpha1.SwiftVolumeAttachment {
 	return &swiftv1alpha1.SwiftVolumeAttachment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns"},
 		Spec: swiftv1alpha1.SwiftVolumeAttachmentSpec{
 			GuestRef: corev1.LocalObjectReference{Name: guest},
 			PVCRef:   corev1.LocalObjectReference{Name: "pvc"},
 		},
+		Status: swiftv1alpha1.SwiftVolumeAttachmentStatus{Phase: phase},
 	}
+}
+
+func deleting(s *swiftv1alpha1.SwiftVolumeAttachment) *swiftv1alpha1.SwiftVolumeAttachment {
+	now := metav1.Now()
+	s.DeletionTimestamp = &now
+	s.Finalizers = []string{"test"}
+	return s
 }

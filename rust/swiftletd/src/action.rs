@@ -1724,6 +1724,19 @@ async fn dispatch_migration_receive(
         std::time::Duration::from_secs(args.timeout_seconds.unwrap_or(DEFAULT_ACTION_TIMEOUT_SECS));
     let client = swift_ch_client::ApiClient::new(api_socket).with_timeout(timeout);
 
+    // Hot-plugged volumes: their device nodes must exist before the VM, whose
+    // config opens them by path, arrives.
+    match tokio::task::spawn_blocking(crate::hotplug::prepare_receive).await {
+        Ok(Ok(0)) => {}
+        Ok(Ok(n)) => log::info!(
+            "migration_receive_hotplug_ready id={} volumes={}",
+            action.id,
+            n
+        ),
+        Ok(Err(e)) => return Err(format!("receive_migration: {}", e)),
+        Err(e) => return Err(format!("receive_migration: hot-plugged volumes: {}", e)),
+    }
+
     let started = std::time::Instant::now();
     if let Err(e) = client.receive_migration(&args.listen_url) {
         return Err(format!(
