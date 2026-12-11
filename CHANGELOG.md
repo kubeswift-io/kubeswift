@@ -42,6 +42,12 @@ Hot-plugged volumes grow up (#645 phases 2 and 3): a guest with hot-plugged Read
   `infraStorageClass` (empty means the default class) and `infraAccessMode`.
   Docs: docs/storage/tenant-csi.md.
 
+### Changed
+
+- The release-candidate workflow signs with the same pinned cosign v2.6.5 as
+  the release workflow. It had been taking the newest cosign (3.x), which stores
+  signatures under a different tag.
+
 ## [v0.30.2] — 2026-12-11
 
 A guest's existing disk is never written over or deleted by the controller: a deleted seeding Job no longer re-copies the image over a running guest's disk, and a recreated guest no longer deletes its predecessor's preserved disk. Also new sandbox kernels with `CONFIG_PROC_CHILDREN`, and Go and Rust security fixes.
