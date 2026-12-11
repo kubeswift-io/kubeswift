@@ -27,7 +27,10 @@ func guestWithFailedCloneJob() (*swiftv1alpha1.SwiftGuest, *corev1.PersistentVol
 		Status: corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimBound},
 	}
 	job := &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: CloneJobName(g.Name), Namespace: "ns"},
+		ObjectMeta: metav1.ObjectMeta{
+			Name: CloneJobName(g.Name), Namespace: "ns",
+			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(g, swiftGuestGVK)},
+		},
 		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{
 			Type: batchv1.JobFailed, Status: corev1.ConditionTrue,
 			Reason: "BackoffLimitExceeded", Message: "Job has reached the specified backoff limit",

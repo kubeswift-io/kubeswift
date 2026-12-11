@@ -321,6 +321,7 @@ func (r *SwiftGuestReconciler) ensureImageDataDisk(
 					"swift.kubeswift.io/guest": guest.Name,
 					"swift.kubeswift.io/role":  "data-disk",
 				},
+				Annotations:     seedPendingAnnotations(),
 				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(guest, swiftGuestGVK)},
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
@@ -331,34 +332,36 @@ func (r *SwiftGuestReconciler) ensureImageDataDisk(
 				},
 			},
 		}
-		if err := r.Create(ctx, newPVC); err != nil && !errors.IsAlreadyExists(err) {
+		if err := r.Create(ctx, newPVC); err != nil {
+			if errors.IsAlreadyExists(err) {
+				return fmt.Errorf("data disk %s: PVC %s appeared; re-reading it", d.Name, d.PVCName)
+			}
 			return fmt.Errorf("create data-disk PVC %s: %w", d.PVCName, err)
 		}
+		pvc = *newPVC
 	case err != nil:
 		return err
-	case !metav1.IsControlledBy(&pvc, guest):
-		return fmt.Errorf("data-disk PVC %s exists but is not owned by guest %s", d.PVCName, guest.Name)
 	}
-
+	// Never delete or reuse a PVC this guest does not control (#1034).
+	if err := r.claimDisk(ctx, guest, &pvc); err != nil {
+		return fmt.Errorf("data disk %s: %w", d.Name, err)
+	}
+	// Copy the image only while the PVC's record says it is unseeded (#1033):
+	// a deleted copy Job must never write the image over a disk in use.
 	jobName := imageDataDiskJobName(guest.Name, d.Name)
-	var job batchv1.Job
-	err = r.Get(ctx, client.ObjectKey{Name: jobName, Namespace: guest.Namespace}, &job)
-	switch {
-	case errors.IsNotFound(err):
-		if err := r.createImageDataDiskJob(ctx, guest, d, jobName); err != nil {
-			return err
-		}
-		return fmt.Errorf("data disk %s: copy Job %s created, waiting for completion", d.Name, jobName)
-	case err != nil:
-		return err
+	if err := r.ensureDiskSeeded(ctx, guest, &pvc, seedJob{
+		name: jobName,
+		what: "copy Job",
+		create: func(pvcUID string) error {
+			return r.createImageDataDiskJob(ctx, guest, d, jobName, pvcUID)
+		},
+		failed: func(*batchv1.Job) error {
+			return fmt.Errorf("copy Job %s failed (delete the Job to retry)", jobName)
+		},
+	}); err != nil {
+		return fmt.Errorf("data disk %s: %w", d.Name, err)
 	}
-	if isJobComplete(&job) {
-		return nil
-	}
-	if isJobFailed(&job) {
-		return fmt.Errorf("data disk %s: copy Job %s failed (delete the Job to retry)", d.Name, jobName)
-	}
-	return fmt.Errorf("data disk %s: copy Job %s in progress", d.Name, jobName)
+	return nil
 }
 
 // imageDataDiskSize is the copy's PVC size: the image size rounded up to a
@@ -379,7 +382,7 @@ func (r *SwiftGuestReconciler) createImageDataDiskJob(
 	ctx context.Context,
 	guest *swiftv1alpha1.SwiftGuest,
 	d *resolved.ResolvedDataDisk,
-	jobName string,
+	jobName, pvcUID string,
 ) error {
 	script := fmt.Sprintf(`set -e
 echo "Copying data disk %s from image PVC %s"
@@ -395,6 +398,7 @@ echo "Copy complete"`, d.Name, d.SourcePVC, runtimeintent.DataDiskImageFile)
 				"swift.kubeswift.io/guest": guest.Name,
 				"swift.kubeswift.io/role":  "data-disk-copy",
 			},
+			Annotations:     map[string]string{AnnotationSeedTargetUID: pvcUID},
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(guest, swiftGuestGVK)},
 		},
 		Spec: batchv1.JobSpec{

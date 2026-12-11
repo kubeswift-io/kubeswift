@@ -112,7 +112,28 @@ func TestEnsureImageDataDisks_ForeignPVCRefused(t *testing.T) {
 	foreign := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "bg-data-seeded", Namespace: "default"}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(foreign).Build()
 	r := &SwiftGuestReconciler{Client: c, Scheme: scheme}
-	if err := r.EnsureImageDataDisks(context.Background(), guest, imageDataDiskRG(guest.Name)); err == nil || !strings.Contains(err.Error(), "not owned") {
+	if err := r.EnsureImageDataDisks(context.Background(), guest, imageDataDiskRG(guest.Name)); err == nil || !strings.Contains(err.Error(), "does not own") {
 		t.Fatalf("want a refusal of the foreign PVC, got %v", err)
+	}
+}
+
+// #1033 for image data disks: a copied disk whose copy Job is gone is not
+// copied again (qemu-img convert -n over the guest's data).
+func TestEnsureImageDataDisks_SeededPVC_JobGone_NotCopiedAgain(t *testing.T) {
+	scheme := rootdiskScheme(t)
+	guest := blankGuest(swiftv1alpha1.DataDiskRef{Name: "seeded", ImageRef: &corev1.LocalObjectReference{Name: "dimg"}})
+	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
+		Name: "bg-data-seeded", Namespace: "default",
+		Annotations:     map[string]string{AnnotationDiskSeed: DiskSeedDone},
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(guest, swiftGuestGVK)},
+	}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pvc).Build()
+	r := &SwiftGuestReconciler{Client: c, Scheme: scheme}
+	if err := r.EnsureImageDataDisks(context.Background(), guest, imageDataDiskRG(guest.Name)); err != nil {
+		t.Fatalf("seeded data disk: %v", err)
+	}
+	var job batchv1.Job
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "default", Name: imageDataDiskJobName("bg", "seeded")}, &job); err == nil {
+		t.Fatalf("a copy Job was created over a seeded data disk")
 	}
 }

@@ -6,6 +6,14 @@ All notable changes to KubeSwift are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A guest's existing disk is never seeded again or deleted** (#1033, #1034). A disk PVC is written by its seeding Job (root-disk copy, image data-disk copy, full-state OCI download) only while the PVC's new `swift.kubeswift.io/disk-seed` annotation says `pending`; the Job records the PVC's UID and its success marks that PVC `done`. Deleting a finished seeding Job used to make the controller run it again, copying the image over the disk of a running guest. A PVC at a guest's disk name that the guest does not control is no longer deleted ("deleted orphaned clone PVC, will recreate"): a previous same-named guest's disk waits for garbage collection, anything else is reported as `StorageReady=False/RootDiskConflict` and left alone. To start a guest from such a preserved disk, remove the PVC's ownerReferences and annotate it `swift.kubeswift.io/adopt-by-guest=<guest>`; to give the guest a new disk, delete the PVC.
+
+### Upgrade
+
+- Disks provisioned before this release carry no `disk-seed` annotation. The controller records them `done` from their finished seeding Job or from the running launcher that mounts them. A stopped guest whose seeding Job was deleted reports `StorageReady=False/RootDiskStateUnknown` when started, and its disk is left untouched: annotate the PVC `swift.kubeswift.io/disk-seed=done` if it holds the guest's disk, or delete the PVC to provision a new one.
+
 ### Changed
 
 - **Sandbox kernels enable `CONFIG_PROC_CHILDREN`** (`/proc/<pid>/task/<tid>/children`), which in-guest supervisors such as OpenShell's sandbox runtime use to find and reap orphaned workload processes. This changes the gpu-sandbox config, so its module ABI epoch moves to `ksabi2`: GPU images must rebuild their NVIDIA modules (and relabel `io.kubeswift.gpu-sandbox.module-abi=6.6.158-ksabi2`) for `kernels/gpu-sandbox:6.6.16`. Published as **`kernels/sandbox:6.6.26` / `kernels/gpu-sandbox:6.6.16`** (Linux 6.6.158; the guest agent is built with Go 1.26.12); a GPU image built for `ksabi1` is refused on 6.6.16 with `KernelModuleABIMismatch`, so stay on `gpu-sandbox:6.6.15` until it is rebuilt.
