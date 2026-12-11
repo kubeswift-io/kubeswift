@@ -6,6 +6,10 @@ All notable changes to KubeSwift are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- **Sandbox kernels enable `CONFIG_PROC_CHILDREN`** (`/proc/<pid>/task/<tid>/children`), which in-guest supervisors such as OpenShell's sandbox runtime use to find and reap orphaned workload processes. This changes the gpu-sandbox config, so its module ABI epoch moves to `ksabi2`: GPU images must rebuild their NVIDIA modules (and relabel `io.kubeswift.gpu-sandbox.module-abi=6.6.158-ksabi2`) for the next `kernels/gpu-sandbox` tag. Published kernel tags are unchanged until new ones are pushed.
+
 ## [v0.30.1] — 2026-11-30
 
 A memory clone of a guest that never enabled the guest agent now says on its status why it has no IP of its own.

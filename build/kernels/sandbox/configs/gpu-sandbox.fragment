@@ -27,5 +27,5 @@ CONFIG_MODULE_FORCE_UNLOAD=y
 #   gpu-sandbox.abi; verify-module-abi.sh fails CI otherwise.
 # - CONFIG_MODVERSIONS records a CRC per exported symbol, so a layout change that
 #   reaches a symbol the module uses is refused even if N was not bumped.
-CONFIG_LOCALVERSION="-ksabi1"
+CONFIG_LOCALVERSION="-ksabi2"
 CONFIG_MODVERSIONS=y

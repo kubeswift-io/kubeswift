@@ -45,6 +45,7 @@ require CONFIG_VIRTIO_CONSOLE   CONFIG_VIRTIO CONFIG_TTY
 require CONFIG_VIRTIO_FS        CONFIG_VIRTIO CONFIG_FUSE_FS
 require CONFIG_VIRTIO_VSOCKETS  CONFIG_VIRTIO CONFIG_VSOCKETS
 require CONFIG_HW_RANDOM_VIRTIO CONFIG_VIRTIO
+require CONFIG_PROC_CHILDREN    CONFIG_PROC_FS
 
 # The load-bearing invariant: virtio-blk (the sandbox rootfs disk) is useless without a
 # virtio TRANSPORT. This is exactly the case that shipped broken.

@@ -94,7 +94,7 @@ and then crashed the guest. Since 6.6.9 a stale module is refused instead:
 
 - `configs/gpu-sandbox.fragment` sets `CONFIG_LOCALVERSION="-ksabi<N>"`, so
   `uname -r` and every module's vermagic name the module ABI epoch
-  (`6.6.158-ksabi1`); `insmod` refuses a module from another epoch.
+  (`6.6.158-ksabi2`); `insmod` refuses a module from another epoch.
 - `CONFIG_MODVERSIONS=y` checks a CRC per exported symbol, which catches a
   layout change even if the epoch was not bumped.
 - `make build` writes the epoch's release to `images/module-abi`, published with
