@@ -1,3 +1,4 @@
 # gpu-sandbox module ABI epochs (see verify-module-abi.sh). One line per epoch:
 # <epoch> <sha256 of the normalised kernel config inputs>. Append, never edit.
 ksabi1 fa8b44521233220ecb4dc472d3c47a38d724662d5a275d8df14878ebce298006
+ksabi2 e7b626cb47ae912e5d017a84942f939684617de6170b46b67c0a83562321d895
