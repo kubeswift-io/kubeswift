@@ -439,6 +439,16 @@ sandbox-warm-checkout-test:
 sandbox-warm-checkout-test-cleanup:
 	@test/sandbox/warm-pool-checkout.sh cleanup
 
+# The tenant CSI driver (csi.kubeswift.io) against two real guests: create,
+# attach, refusals, a filesystem moved between guests with its data, a raw
+# block volume, delete. Needs volume hotplug on, Go and KVM nodes; NODE_A /
+# NODE_B pin the guests to different nodes.
+tenant-csi-test:
+	@test/storage/tenant-csi.sh validate
+
+tenant-csi-test-cleanup:
+	@test/storage/tenant-csi.sh cleanup
+
 # What a sandbox guest runs as and what its kernel and launcher give it:
 # Landlock (nono), vmgenid, image USER / securityContext, nested off by
 # default, launcher requests. Needs a KVM node and public internet (nono).
