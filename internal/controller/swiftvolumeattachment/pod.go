@@ -32,7 +32,7 @@ const (
 // restartPolicy Always: the volume stays published across a restart of the
 // container. With Never, a container that died would end the pod and
 // kubelet would take the volume away from a running VM.
-func buildAttachmentPod(sva *swiftv1alpha1.SwiftVolumeAttachment, launcher *corev1.Pod, image string) *corev1.Pod {
+func buildAttachmentPod(sva *swiftv1alpha1.SwiftVolumeAttachment, launcher *corev1.Pod, node, image string) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			GenerateName: sva.Name + "-att-",
@@ -52,7 +52,7 @@ func buildAttachmentPod(sva *swiftv1alpha1.SwiftVolumeAttachment, launcher *core
 			}},
 		},
 		Spec: corev1.PodSpec{
-			NodeName:                     launcher.Spec.NodeName,
+			NodeName:                     node,
 			RestartPolicy:                corev1.RestartPolicyAlways,
 			AutomountServiceAccountToken: ptr.To(false),
 			EnableServiceLinks:           ptr.To(false),

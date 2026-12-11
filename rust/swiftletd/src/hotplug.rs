@@ -44,6 +44,9 @@ pub const OBSERVED_ANNOTATION: &str = "kubeswift.io/hotplug-volumes-observed";
 /// Advertised in `kubeswift.io/launcher-features` when this launcher can
 /// hot-plug.
 pub const FEATURE: &str = "hotplug-volumes";
+/// A live-migration destination that makes its hot-plugged volumes' device
+/// nodes before receiving the VM (prepare_receive).
+pub const MIGRATION_FEATURE: &str = "hotplug-migration";
 
 /// Where the launcher pod mounts kubelet's CSI volumeDevices directory.
 pub const DEVICES_DIR: &str = "/var/run/kubeswift/volume-devices";
@@ -74,7 +77,7 @@ static LATEST: OnceLock<Latest> = OnceLock::new();
 /// Launcher features this module adds.
 pub fn features() -> Vec<&'static str> {
     if ENABLED.load(Ordering::SeqCst) {
-        vec![FEATURE]
+        vec![FEATURE, MIGRATION_FEATURE]
     } else {
         Vec::new()
     }
@@ -96,6 +99,66 @@ pub fn observe(annotations: &BTreeMap<String, String>) {
         *latest = Some(subset);
         cv.notify_one();
     }
+}
+
+/// How long a live-migration destination waits for kubelet to publish a
+/// hot-plugged volume's device before it refuses to receive the VM.
+const RECEIVE_DEVICE_WAIT: Duration = Duration::from_secs(20);
+
+/// Live-migration destination: makes the device node of every volume in this
+/// pod's desired set (the controller creates the destination with it, each
+/// volume held by an attachment pod on this node) before Cloud Hypervisor
+/// receives the VM. The VM's migrated config opens its hot-plugged disks by
+/// path, so each node must exist, at the source's path, first. Nothing is
+/// plugged: the disks arrive with the VM, and the worker reports them once it
+/// runs. Returns how many nodes it made.
+pub fn prepare_receive() -> Result<usize, String> {
+    let set = LATEST
+        .get()
+        .and_then(|(lock, _)| lock.lock().unwrap_or_else(|e| e.into_inner()).clone())
+        .and_then(|ann| ann.get(VOLUMES_ANNOTATION).cloned())
+        .unwrap_or_default();
+    if set.trim().is_empty() {
+        return Ok(0);
+    }
+    if !ENABLED.load(Ordering::SeqCst) {
+        return Err(format!(
+            "the pod has hot-plugged volumes but does not mount {}",
+            DEVICES_DIR
+        ));
+    }
+    let desired: Vec<Volume> =
+        serde_json::from_str(&set).map_err(|e| format!("hot-plugged volume set: {}", e))?;
+    let deadline = Instant::now() + RECEIVE_DEVICE_WAIT;
+    for v in &desired {
+        if !valid_name(&v.name) || !valid_name(&v.pv_name) || !valid_uid(&v.attachment_pod_uid) {
+            return Err(format!("invalid hot-plugged volume {:?}", v));
+        }
+        let src = Path::new(DEVICES_DIR)
+            .join(&v.pv_name)
+            .join("dev")
+            .join(&v.attachment_pod_uid);
+        let rdev = loop {
+            match published_device(&src) {
+                Ok(rdev) => break rdev,
+                Err(Fail::Retry(msg)) if Instant::now() < deadline => {
+                    log::info!("hotplug_receive_waiting name={} {}", v.name, msg);
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+                Err(Fail::Retry(msg)) | Err(Fail::Final(_, msg)) => {
+                    return Err(format!("hot-plugged volume {}: {}", v.name, msg))
+                }
+            }
+        };
+        let node = PathBuf::from(format!("{}{}", NODE_PREFIX, v.name));
+        make_node(&node, rdev).map_err(|e| format!("hot-plugged volume {}: {}", v.name, e))?;
+        log::info!(
+            "hotplug_receive_node name={} node={}",
+            v.name,
+            node.display()
+        );
+    }
+    Ok(desired.len())
 }
 
 /// Starts the worker when this pod mounts kubelet's volumeDevices directory

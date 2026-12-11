@@ -6,6 +6,20 @@ All notable changes to KubeSwift are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Live migration of a guest with hot-plugged volumes (#645 phase 2). Every
+  `SwiftVolumeAttachment` must be `Attached` and its claim `ReadWriteMany` +
+  `Block`; the live-migration check names the first volume that is not. The
+  controller holds each volume on the target node with a second attachment pod
+  before creating the destination, the destination launcher makes the disks'
+  device nodes before it receives the VM, and the source node's pods go only
+  after the source launcher is gone (the target's, after an abort, only after
+  the destination launcher is gone). During a live migration a new attachment
+  waits and a deleted one is not unplugged until the migration ends. Needs the
+  guest's launcher to advertise `hotplug-migration` (launchers started on this
+  release); an older one fails at `Preparing` with `EligibilityMismatch`.
+
 ## [v0.30.2] — 2026-12-11
 
 A guest's existing disk is never written over or deleted by the controller: a deleted seeding Job no longer re-copies the image over a running guest's disk, and a recreated guest no longer deletes its predecessor's preserved disk. Also new sandbox kernels with `CONFIG_PROC_CHILDREN`, and Go and Rust security fixes.

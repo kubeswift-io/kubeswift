@@ -14,6 +14,7 @@ import (
 	swiftv1alpha1 "github.com/kubeswift-io/kubeswift/api/swift/v1alpha1"
 	"github.com/kubeswift-io/kubeswift/internal/controller/migrationcert"
 	"github.com/kubeswift-io/kubeswift/internal/controller/swiftguest"
+	"github.com/kubeswift-io/kubeswift/internal/hotplug"
 )
 
 // preparingLiveReadyBudget is the wall-clock window for the dst pod
@@ -181,6 +182,18 @@ func (r *SwiftMigrationReconciler) handlePreparingLive(
 		if res := sourcePodCopyable(&srcPod, &guest); res != nil {
 			return res
 		}
+		// Hot-plugged volumes: the destination needs each one's device, from
+		// an attachment pod on the target node, before it receives the VM.
+		hotplugSet, hotplugWait, hotplugRefusal, hotplugErr := r.destinationHotplugSet(ctx, &guest, &srcPod, mig.Spec.Target.NodeName)
+		switch {
+		case hotplugErr != nil:
+			return phaseTransient(fmt.Errorf("hot-plugged volumes: %w", hotplugErr))
+		case hotplugRefusal != "":
+			return phaseFailure(hotplugRefusal, migrationv1alpha1.FailureReasonEligibilityMismatch)
+		case hotplugWait != "":
+			setPhaseDetail(status, "waiting for hot-plugged volumes on the destination node: "+hotplugWait)
+			return phaseRequeue(preparingLivePollInterval)
+		}
 		frozenIntentCM, frozenErr := r.ensureFrozenDstIntent(ctx, &guest, expectedDstName)
 		if frozenErr != nil {
 			return phaseTransient(fmt.Errorf("ensure frozen dst intent: %w", frozenErr))
@@ -203,6 +216,9 @@ func (r *SwiftMigrationReconciler) handlePreparingLive(
 			return phaseFailure(
 				fmt.Sprintf("construct dst pod: %v", buildErr),
 				migrationv1alpha1.FailureReasonOther)
+		}
+		if hotplugSet != "" {
+			dst.Annotations[hotplug.AnnotationVolumes] = hotplugSet
 		}
 		setPhaseDetail(status, phaseDetailLivePreparingCreating)
 		if createErr := r.Create(ctx, dst); createErr != nil {

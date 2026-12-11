@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	migrationv1alpha1 "github.com/kubeswift-io/kubeswift/api/migration/v1alpha1"
 	swiftv1alpha1 "github.com/kubeswift-io/kubeswift/api/swift/v1alpha1"
 	"github.com/kubeswift-io/kubeswift/internal/hotplug"
 )
@@ -34,6 +35,9 @@ func testScheme() *runtime.Scheme {
 		&swiftv1alpha1.SwiftGuest{}, &swiftv1alpha1.SwiftGuestList{},
 		&swiftv1alpha1.SwiftVolumeAttachment{}, &swiftv1alpha1.SwiftVolumeAttachmentList{})
 	metav1.AddToGroupVersion(s, gv)
+	mgv := schema.GroupVersion{Group: migrationv1alpha1.GroupName, Version: migrationv1alpha1.Version}
+	s.AddKnownTypes(mgv, &migrationv1alpha1.SwiftMigration{}, &migrationv1alpha1.SwiftMigrationList{})
+	metav1.AddToGroupVersion(s, mgv)
 	return s
 }
 

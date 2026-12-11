@@ -47,6 +47,13 @@ const (
 	// launcher that converges on the desired set. The controller writes no
 	// set to a launcher without it.
 	LauncherFeature = "hotplug-volumes"
+	// MigrationLauncherFeature is advertised by a launcher that, as a live
+	// migration destination, makes the device node of every hot-plugged
+	// volume in its runtime intent (MigrationHotplugVolumes) before it
+	// receives the VM. The destination runs the source launcher's image, so a
+	// guest is live-migrated with hot-plugged volumes only when its source
+	// launcher advertises it.
+	MigrationLauncherFeature = "hotplug-migration"
 
 	// DefaultKubeletRootDir is kubelet's --root-dir default.
 	DefaultKubeletRootDir = "/var/lib/kubelet"

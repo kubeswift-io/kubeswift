@@ -108,7 +108,7 @@ prints the guest's `/dev/disk/by-id/virtio-<serial>` path.
 | Guest deleted | The attachment waits (`GuestNotFound`). It is not owned by the guest. |
 | In-guest reboot | The disk stays. |
 | Offline migration | The disk is plugged in again on the target node. |
-| Live migration | Refused while the guest has an attachment. Use `mode: offline`, or detach first. |
+| Live migration | Works when every attachment is `Attached` and its claim is `ReadWriteMany` and `Block`; otherwise refused, naming the volume. The disk moves with the VM; see [Live migration](#live-migration). |
 | Snapshot with memory (local, s3, oci) | Refused while the guest has an attachment. A `csi-volume-snapshot` (disk only) works and does not include the hot-plugged disk. |
 
 The guest's `status.hotplugVolumes` lists the disks its launcher has.
@@ -123,6 +123,35 @@ published for the attachment pod, under
 `<kubelet root>/plugins/kubernetes.io/csi/volumeDevices/`, which it mounts
 read-only, and plugs it into Cloud Hypervisor. It never takes a device number
 from an annotation.
+
+## Live migration
+
+A guest with hot-plugged volumes live-migrates when:
+
+- every attachment is `Attached` (not being plugged in, not being deleted);
+- every attached claim is `ReadWriteMany` and `volumeMode: Block`, because
+  both nodes hold it during the transfer;
+- the guest's launcher started on a release that supports it (launcher
+  feature `hotplug-migration`). An older one fails the migration at
+  `Preparing` with `EligibilityMismatch`; restart the guest first.
+
+While the migration is `Preparing`, the controller creates a second
+attachment pod for each volume on the target node and waits until it runs.
+The destination launcher makes each disk's device node, at the path the
+source uses, before it receives the VM; the disk arrives with the VM, with
+the same serial, so nothing changes inside the guest.
+
+During the migration:
+
+- a new attachment waits (`Pending`, `MigrationInProgress`) until it ends;
+- deleting an attachment does not unplug the disk mid-transfer. It stays
+  `Detaching` (`MigrationInProgress`) and detaches after the migration, from
+  wherever the guest then runs.
+
+After the cutover the source node's attachment pod is removed once the source
+launcher is gone. If the migration is cancelled or fails, the target node's
+attachment pod is removed once the destination launcher is gone, and the
+guest keeps the disk on its source node.
 
 ## Troubleshooting
 
