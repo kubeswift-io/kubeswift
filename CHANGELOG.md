@@ -8,6 +8,16 @@ All notable changes to KubeSwift are documented here.
 
 ### Added
 
+- Tenant CSI driver `csi.kubeswift.io` (#645 phase 3): a cluster running
+  inside SwiftGuests uses persistent volumes from the infrastructure cluster.
+  New binary and image `kubeswift-csi`; the controller plugin runs in the
+  infrastructure namespace of the tenant's guests and creates a Block PVC and
+  a SwiftVolumeAttachment per tenant volume, the node plugin runs in the tenant
+  and formats and mounts the disk by its serial. Only claims the driver created
+  for its tenant cluster are attached or deleted, and a node maps to its guest
+  through the node's `kubeswift://` providerID. Reference manifests in
+  `config/csi/`. Docs: docs/storage/tenant-csi.md.
+
 - Live migration of a guest with hot-plugged volumes (#645 phase 2). Every
   `SwiftVolumeAttachment` must be `Attached` and its claim `ReadWriteMany` +
   `Block`; the live-migration check names the first volume that is not. The

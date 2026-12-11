@@ -1,0 +1,31 @@
+# kubeswift-csi: the tenant CSI driver, csi.kubeswift.io (cmd/kubeswift-csi).
+# One image for both modes. The node plugin formats and mounts disks, so the
+# image carries mount, blkid and the mkfs/fsck tools for ext4 and xfs.
+FROM golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS builder
+WORKDIR /build
+
+ARG VERSION=dev
+ARG GIT_COMMIT=unknown
+ARG BUILD_DATE=unknown
+
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux go build \
+    -ldflags "-X github.com/kubeswift-io/kubeswift/internal/version.Version=${VERSION} -X github.com/kubeswift-io/kubeswift/internal/version.GitCommit=${GIT_COMMIT} -X github.com/kubeswift-io/kubeswift/internal/version.BuildDate=${BUILD_DATE}" \
+    -o kubeswift-csi ./cmd/kubeswift-csi
+
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+ARG VERSION=dev
+ARG GIT_COMMIT=unknown
+LABEL org.opencontainers.image.version="${VERSION}"
+LABEL org.opencontainers.image.revision="${GIT_COMMIT}"
+# Upgrade base-layer packages too: a CVE fixed in Debian but not yet rebuilt
+# into the base tag would otherwise ship here (see kubeswift-dra-driver).
+RUN apt-get update \
+    && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends util-linux mount e2fsprogs xfsprogs \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /build/kubeswift-csi /kubeswift-csi
+ENTRYPOINT ["/kubeswift-csi"]

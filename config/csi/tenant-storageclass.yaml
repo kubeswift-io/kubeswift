@@ -1,0 +1,17 @@
+# A tenant StorageClass for kubeswift-csi. The parameters choose the
+# infrastructure claim behind each tenant volume.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: kubeswift
+provisioner: csi.kubeswift.io
+reclaimPolicy: Delete
+volumeBindingMode: WaitForFirstConsumer
+parameters:
+  # Optional: an infrastructure StorageClass (default: the infrastructure
+  # cluster's default class). It must provision Block volumes through CSI.
+  infraStorageClass: longhorn
+  # ReadWriteOnce (default) or ReadWriteMany. With ReadWriteMany Block storage
+  # the tenant node holding the volume can be live-migrated.
+  infraAccessMode: ReadWriteOnce
+  csi.storage.k8s.io/fstype: ext4

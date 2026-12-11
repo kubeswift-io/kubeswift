@@ -1,0 +1,103 @@
+# kubeswift-csi node plugin, for the TENANT cluster (the cluster running
+# inside the SwiftGuests). Replace CSI_IMAGE with
+# ghcr.io/kubeswift-io/kubeswift/kubeswift-csi:<version>.
+#
+# It holds no credential for the infrastructure cluster. It finds an attached
+# disk by its serial under /dev/disk/by-id and formats and mounts it (a
+# Filesystem volume) or binds the device (a Block volume). It is privileged:
+# it mounts into kubelet's directories.
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: csi.kubeswift.io
+spec:
+  attachRequired: true
+  podInfoOnMount: false
+  volumeLifecycleModes: ["Persistent"]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kubeswift-csi-node
+  namespace: kube-system
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: kubeswift-csi-node
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: kubeswift-csi-node
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kubeswift-csi-node
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kubeswift-csi-node
+    spec:
+      serviceAccountName: kubeswift-csi-node
+      automountServiceAccountToken: false
+      priorityClassName: system-node-critical
+      tolerations:
+        - operator: Exists
+      containers:
+        - name: node-driver-registrar
+          image: registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.14.0
+          args:
+            - --csi-address=/csi/csi.sock
+            - --kubelet-registration-path=/var/lib/kubelet/plugins/csi.kubeswift.io/csi.sock
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+            - name: registration-dir
+              mountPath: /registration
+        - name: driver
+          image: CSI_IMAGE
+          args:
+            - --mode=node
+            - --endpoint=unix:///csi/csi.sock
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            privileged: true
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: plugin-dir
+              mountPath: /csi
+            - name: kubelet-dir
+              mountPath: /var/lib/kubelet
+              mountPropagation: Bidirectional
+            - name: dev
+              mountPath: /dev
+      volumes:
+        - name: plugin-dir
+          hostPath:
+            path: /var/lib/kubelet/plugins/csi.kubeswift.io
+            type: DirectoryOrCreate
+        - name: registration-dir
+          hostPath:
+            path: /var/lib/kubelet/plugins_registry
+            type: Directory
+        - name: kubelet-dir
+          hostPath:
+            path: /var/lib/kubelet
+            type: Directory
+        - name: dev
+          hostPath:
+            path: /dev
+            type: Directory

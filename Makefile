@@ -14,6 +14,7 @@ SNAPSHOT_S3_IMAGE ?= ghcr.io/kubeswift-io/kubeswift/snapshot-s3:$(IMAGE_TAG)
 SNAPSHOT_ORAS_IMAGE ?= ghcr.io/kubeswift-io/kubeswift/snapshot-oras:$(IMAGE_TAG)
 GATEWAY_IMAGE ?= ghcr.io/kubeswift-io/kubeswift/kubeswift-gateway:$(IMAGE_TAG)
 SANDBOX_MATERIALIZE_IMAGE ?= ghcr.io/kubeswift-io/kubeswift/sandbox-materialize:$(IMAGE_TAG)
+CSI_IMAGE ?= ghcr.io/kubeswift-io/kubeswift/kubeswift-csi:$(IMAGE_TAG)
 IMAGE_REGISTRY ?= ghcr.io/kubeswift-io/kubeswift
 # Push destination: parent OCI repo only (Helm appends chart name from Chart.yaml)
 CHART_OCI_PUSH ?= oci://ghcr.io/kubeswift-io/charts
@@ -48,7 +49,7 @@ GIT_COMMIT ?= $(shell git rev-parse HEAD 2>/dev/null || echo "unknown")
 BUILD_DATE ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "unknown")
 
 .PHONY: build build-go build-rust build-images build-controller-image build-swiftletd-image \
-	build-gpu-discovery-image build-migration-stunnel-image build-snapshot-s3-image build-snapshot-oras-image build-dra-driver-image build-gateway-image build-sandbox-materialize-image build-egress-conformance-image build-pod-shim-image generate deploy deploy-with-webhook deploy-with-mtls deploy-with-webhook-and-mtls undeploy load-images smoke-test smoke-test-cleanup \
+	build-gpu-discovery-image build-migration-stunnel-image build-snapshot-s3-image build-snapshot-oras-image build-dra-driver-image build-gateway-image build-sandbox-materialize-image build-egress-conformance-image build-pod-shim-image build-csi-image generate deploy deploy-with-webhook deploy-with-mtls deploy-with-webhook-and-mtls undeploy load-images smoke-test smoke-test-cleanup \
 	clonestrategy-test snapshot-test snapshot-inplace-test local-roundtrip-test local-clone-identity-test \
 	b0-cross-node-tcp-test b0-cross-node-tcp-test-cleanup sandbox-tcp-receive-test sandbox-tcp-receive-test-cleanup sandbox-warm-checkout-test sandbox-warm-checkout-test-cleanup sandbox-hardening-test sandbox-hardening-test-cleanup sandbox-suspend-test sandbox-suspend-test-cleanup sandbox-gpu-test sandbox-gpu-test-cleanup sandbox-pod-mode-test sandbox-pod-mode-test-cleanup sandbox-policy-test sandbox-policy-test-cleanup sandbox-pod-mode-suspend-test sandbox-pod-mode-suspend-test-cleanup sandbox-egress-restricted-test sandbox-egress-restricted-test-cleanup sandbox-egress-proxied-test sandbox-egress-proxied-test-cleanup sandbox-egress-proxy-test sandbox-egress-proxy-test-cleanup sandbox-egress-preset-test sandbox-egress-preset-test-cleanup sandbox-credentials-test sandbox-credentials-test-cleanup e2e-tests \
 	verify-e2e-scripts verify-kustomize-sync verify-base-image-pins \
@@ -104,7 +105,7 @@ build-go:
 build-rust:
 	cd rust && KUBESWIFT_VERSION="$(VERSION)" KUBESWIFT_GIT_COMMIT="$(GIT_COMMIT)" KUBESWIFT_BUILD_DATE="$(BUILD_DATE)" cargo build
 
-build-images: build-controller-image build-swiftletd-image build-gpu-discovery-image build-migration-stunnel-image build-snapshot-s3-image build-snapshot-oras-image build-dra-driver-image build-gateway-image build-sandbox-materialize-image build-pod-shim-image
+build-images: build-controller-image build-swiftletd-image build-gpu-discovery-image build-migration-stunnel-image build-snapshot-s3-image build-snapshot-oras-image build-dra-driver-image build-gateway-image build-sandbox-materialize-image build-pod-shim-image build-csi-image
 
 build-controller-image:
 	docker build -f images/controller-manager/Containerfile . -t $(CONTROLLER_IMAGE) \
@@ -150,6 +151,10 @@ build-sandbox-materialize-image:
 	docker build -f images/sandbox-materialize/Containerfile . -t $(SANDBOX_MATERIALIZE_IMAGE) \
 		--build-arg VERSION=$(VERSION) --build-arg GIT_COMMIT=$(GIT_COMMIT) --build-arg BUILD_DATE=$(BUILD_DATE)
 
+build-csi-image:
+	docker build -f images/kubeswift-csi/Containerfile . -t $(CSI_IMAGE) \
+		--build-arg VERSION=$(VERSION) --build-arg GIT_COMMIT=$(GIT_COMMIT) --build-arg BUILD_DATE=$(BUILD_DATE)
+
 push-images: build-images
 	docker push $(CONTROLLER_IMAGE)
 	docker push $(SWIFTLETD_IMAGE)
@@ -160,6 +165,7 @@ push-images: build-images
 	docker push $(GATEWAY_IMAGE)
 	docker push $(SANDBOX_MATERIALIZE_IMAGE)
 	docker push $(POD_SHIM_IMAGE)
+	docker push $(CSI_IMAGE)
 
 package-chart:
 	@CHART_VER="$${CHART_VERSION:-$$(./hack/chart-version.sh dev 2>/dev/null || echo "0.0.0-dev.unknown")}"; \
