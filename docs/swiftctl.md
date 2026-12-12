@@ -25,7 +25,7 @@ All commands accept these flags:
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `-n`, `--namespace` | `default` | Kubernetes namespace |
+| `-n`, `--namespace` | the kubeconfig context's, else `default` | Kubernetes namespace |
 | `--kubeconfig` | `KUBECONFIG` or `~/.kube/config` | Path to kubeconfig |
 | `--context` | (current context) | Kubernetes context to use |
 | `-v`, `--version` | — | Print version and exit |

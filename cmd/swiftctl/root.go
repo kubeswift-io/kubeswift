@@ -31,7 +31,7 @@ It provides lifecycle commands (start, stop, restart) and console access.`,
 }
 
 func init() {
-	rootCmd.PersistentFlags().StringVarP(&namespace, "namespace", "n", "", "Kubernetes namespace (default: default)")
+	rootCmd.PersistentFlags().StringVarP(&namespace, "namespace", "n", "", "Kubernetes namespace (default: the kubeconfig context's, else \"default\")")
 	rootCmd.PersistentFlags().StringVar(&kubeConfig.Kubeconfig, "kubeconfig", "", "Path to kubeconfig (default: KUBECONFIG or ~/.kube/config)")
 	rootCmd.PersistentFlags().StringVar(&kubeConfig.Context, "context", "", "Kubernetes context")
 	rootCmd.AddCommand(startCmd)
@@ -65,12 +65,18 @@ func newDynamicClient() (dynamic.Interface, error) {
 	return dynamic.NewForConfig(cfg)
 }
 
+// getNamespace is kubectl's choice: -n, else the selected context's namespace,
+// else "default".
 func getNamespace() string {
 	if namespace != "" {
 		return namespace
 	}
-	// Default to "default" when not set
-	return "default"
+	ns, err := kubeConfig.Namespace()
+	if err != nil {
+		// Not "default": that could be another guest of the same name.
+		exitErr(fmt.Errorf("kubeconfig: %w", err))
+	}
+	return ns
 }
 
 func exitErr(err error) {

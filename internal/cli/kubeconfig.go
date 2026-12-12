@@ -11,28 +11,30 @@ type KubeConfig struct {
 	Context    string
 }
 
-// ToRESTConfig returns a rest.Config from the given options.
-// Uses standard precedence: explicit path > KUBECONFIG env > default locations.
-func (k *KubeConfig) ToRESTConfig() (*rest.Config, error) {
+// clientConfig loads with kubectl's precedence: explicit path > KUBECONFIG env
+// > default locations.
+func (k *KubeConfig) clientConfig() clientcmd.ClientConfig {
 	loadingRules := clientcmd.NewDefaultClientConfigLoadingRules()
 	if k.Kubeconfig != "" {
 		loadingRules.ExplicitPath = k.Kubeconfig
 	}
-
 	overrides := &clientcmd.ConfigOverrides{}
 	if k.Context != "" {
 		overrides.CurrentContext = k.Context
 	}
+	return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, overrides)
+}
 
-	config, err := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(
-		loadingRules,
-		overrides,
-	).ClientConfig()
-	if err != nil {
-		return nil, err
-	}
+// ToRESTConfig returns a rest.Config from the given options.
+func (k *KubeConfig) ToRESTConfig() (*rest.Config, error) {
+	return k.clientConfig().ClientConfig()
+}
 
-	return config, nil
+// Namespace returns the namespace of the selected context, or "default" when
+// the context sets none.
+func (k *KubeConfig) Namespace() (string, error) {
+	ns, _, err := k.clientConfig().Namespace()
+	return ns, err
 }
 
 // ResolveKubeconfig returns the effective kubeconfig path for display.
