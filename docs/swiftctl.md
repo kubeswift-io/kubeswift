@@ -96,6 +96,12 @@ A guest recreated under the same name has a new host key, and `ssh` refuses it.
 Remove the old one with `ssh-keygen -R <guest>.<namespace>.swiftguest`. In a
 script, accept a first key with `--ssh-opt=-oStrictHostKeyChecking=accept-new`.
 
+**When it fails:** the last line says which part did not work: the guest was not
+found, you may not open a port forward to it, the guest refused the port, or the
+tunnel broke (with the reason). `ssh` prints `Connection closed by UNKNOWN port
+65535` above it for all of these. Without such a last line the tunnel was fine,
+and `ssh`'s own message (authentication, host key) is the cause.
+
 **Requirements:**
 - An OpenSSH client (`ssh`) on your machine
 - Guest must be `phase=Running`

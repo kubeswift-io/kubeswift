@@ -124,7 +124,7 @@ func guestPort(ctx context.Context, ns, guest string, port int) (portStream, err
 					return err
 				}
 				defer conn.Close()
-				return pipeUntil(ctx, conn, in, out)
+				return portError(ns, guest, port, pipeUntil(ctx, conn, in, out))
 			}, nil
 		}
 	}
@@ -160,8 +160,19 @@ func guestPort(ctx context.Context, ns, guest string, port int) (portStream, err
 		if err != nil {
 			return err
 		}
-		return execPortBridge(ctx, cfg, clientset, pod, subresources.PortBridge(ip, port), in, out)
+		return portError(ns, guest, port, execPortBridge(ctx, cfg, clientset, pod, subresources.PortBridge(ip, port), in, out))
 	}, nil
+}
+
+// portError says which port of which guest a connection failed on.
+func portError(ns, guest string, port int, err error) error {
+	if err == nil {
+		return nil
+	}
+	if strings.EqualFold(err.Error(), "connection refused") {
+		return fmt.Errorf("connection to TCP port %d on SwiftGuest %s/%s was refused (is the service running in the guest, on that port?)", port, ns, guest)
+	}
+	return fmt.Errorf("connection to TCP port %d on SwiftGuest %s/%s failed: %w", port, ns, guest, err)
 }
 
 // execPortBridge runs the port bridge in the launcher with in and out as its
@@ -180,11 +191,12 @@ func execPortBridge(ctx context.Context, cfg *rest.Config, clientset kubernetes.
 	if err != nil {
 		return fmt.Errorf("create executor: %w", err)
 	}
-	err = executor.StreamWithContext(ctx, remotecommand.StreamOptions{Stdin: in, Stdout: out, Stderr: os.Stderr})
-	if err != nil && ctx.Err() == nil {
-		return fmt.Errorf("exec into launcher %s/%s: %w", pod.Namespace, pod.Name, err)
+	var stderr subresources.BridgeStderr
+	err = executor.StreamWithContext(ctx, remotecommand.StreamOptions{Stdin: in, Stdout: out, Stderr: &stderr})
+	if ctx.Err() != nil {
+		return nil
 	}
-	return nil
+	return stderr.Explain(err)
 }
 
 // pipeUntil pipes until either end finishes or ctx ends.
@@ -206,10 +218,16 @@ func runProxy(cmd *cobra.Command, args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 	stream, err := guestPort(ctx, getNamespace(), args[0], port)
-	if err != nil {
-		return err
+	if err == nil {
+		err = stream(ctx, os.Stdin, os.Stdout)
 	}
-	return stream(ctx, os.Stdin, os.Stdout)
+	// "swiftctl ssh" reports the failure itself, after ssh's own output.
+	if path := os.Getenv(proxyErrorFileEnv); err != nil && path != "" {
+		if werr := os.WriteFile(path, []byte(err.Error()), 0o600); werr == nil {
+			os.Exit(1)
+		}
+	}
+	return err
 }
 
 func runPortForward(cmd *cobra.Command, args []string) error {
