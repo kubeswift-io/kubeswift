@@ -76,16 +76,16 @@ when the guest moves to a new launcher (a restart or a migration). The scope is
 ## Using swiftctl ssh (recommended)
 
 Instead of discovering the IP and SSH-ing manually, use swiftctl ssh
-which proxies through the launcher pod automatically:
+which carries the connection through the API server:
 
 ```bash
 swiftctl ssh sample -i ~/.ssh/your-key
 swiftctl ssh sample -u ubuntu -i ~/.ssh/your-key
 ```
 
-swiftctl ssh reads status.network.primaryIP and execs an SSH session
-through the launcher pod. No direct network access to the guest IP is
-required from your workstation.
+swiftctl ssh runs your local `ssh`, so your agent, keys and `known_hosts`
+apply. Your workstation needs no network access to the guest IP. Without `-i`,
+`ssh` picks a key itself.
 
 See [swiftctl](swiftctl.md) for full flag reference.
 

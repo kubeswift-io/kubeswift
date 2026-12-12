@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/url"
 	"os"
-	"os/exec"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -16,15 +15,23 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/spf13/cobra"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/kubernetes"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/remotecommand"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	swiftv1alpha1 "github.com/kubeswift-io/kubeswift/api/swift/v1alpha1"
+	"github.com/kubeswift-io/kubeswift/internal/cli"
+	"github.com/kubeswift-io/kubeswift/internal/scheme"
 	"github.com/kubeswift-io/kubeswift/internal/subresources"
 )
 
 // The subresources API (subresources.kubeswift.io) opens a guest's console
 // and ports through the API server, authorized on the SwiftGuest; no pod exec
-// into the privileged launcher. console and ssh use it when the cluster
-// serves it, and fall back to pod exec otherwise.
+// into the privileged launcher. Where the cluster does not serve it, console
+// and the port commands fall back to pod exec.
 
 var portForwardAddress string
 
@@ -33,8 +40,9 @@ var portForwardCmd = &cobra.Command{
 	Short:        "Forward a local port to a port of the guest VM",
 	SilenceUsage: true,
 	Long: `Listen on a local port and forward each connection to a port of the guest,
-through the API server (subresources.kubeswift.io; needs get swiftguests/portforward
-in that group). No pod exec into the launcher.`,
+through the API server. Needs get swiftguests/portforward in
+subresources.kubeswift.io; on a cluster that does not serve it, falls back to
+pod exec into the launcher (create pods/exec).`,
 	Example: `  swiftctl port-forward my-guest 8080:80
   swiftctl port-forward my-guest 2222:22 --address 127.0.0.1`,
 	Args: cobra.ExactArgs(2),
@@ -45,8 +53,10 @@ var proxyCmd = &cobra.Command{
 	Use:          "proxy [guest-name] [port]",
 	Short:        "Connect stdin/stdout to a port of the guest VM (for ssh ProxyCommand)",
 	SilenceUsage: true,
-	Long: `Connect stdin and stdout to a TCP port of the guest, through the API server
-(subresources.kubeswift.io). Made for OpenSSH:
+	Long: `Connect stdin and stdout to a TCP port of the guest, through the API server.
+Needs get swiftguests/portforward in subresources.kubeswift.io; on a cluster
+that does not serve it, falls back to pod exec into the launcher (create
+pods/exec). Made for OpenSSH, and what "swiftctl ssh" runs:
 
   ssh -o ProxyCommand='swiftctl -n NS proxy GUEST 22' -o HostKeyAlias=GUEST.NS.swiftguest USER@GUEST`,
 	Args: cobra.ExactArgs(2),
@@ -55,6 +65,8 @@ var proxyCmd = &cobra.Command{
 
 func init() {
 	portForwardCmd.Flags().StringVar(&portForwardAddress, "address", "127.0.0.1", "Local address to listen on")
+	addPodExecFlag(portForwardCmd)
+	addPodExecFlag(proxyCmd)
 	rootCmd.AddCommand(portForwardCmd)
 	rootCmd.AddCommand(proxyCmd)
 }
@@ -84,16 +96,95 @@ func subresourcesConfig() (*rest.Config, error) {
 	return cfg, nil
 }
 
-func requireSubresources() (*rest.Config, error) {
-	cfg, err := subresourcesConfig()
+// viaPodExec is --pod-exec: carry the connection over pod exec even when the
+// subresources API is served.
+var viaPodExec bool
+
+func addPodExecFlag(cmd *cobra.Command) {
+	cmd.Flags().BoolVar(&viaPodExec, "pod-exec", false,
+		"Connect by pod exec into the launcher even when the cluster serves subresources.kubeswift.io")
+}
+
+// portStream connects in and out to one TCP port of the guest until either
+// side ends.
+type portStream func(ctx context.Context, in io.Reader, out io.Writer) error
+
+// guestPort returns how to reach a port of the guest: the subresources API
+// when the cluster serves it, else pod exec.
+func guestPort(ctx context.Context, ns, guest string, port int) (portStream, error) {
+	if !viaPodExec {
+		cfg, err := subresourcesConfig()
+		if err != nil {
+			return nil, err
+		}
+		if cfg != nil {
+			return func(ctx context.Context, in io.Reader, out io.Writer) error {
+				conn, err := subresources.Dial(ctx, cfg, ns, guest, "portforward", url.Values{"port": {strconv.Itoa(port)}})
+				if err != nil {
+					return err
+				}
+				defer conn.Close()
+				return pipeUntil(ctx, conn, in, out)
+			}, nil
+		}
+	}
+
+	cfg, err := kubeConfig.ToRESTConfig()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("kubeconfig: %w", err)
 	}
-	if cfg == nil {
-		return nil, fmt.Errorf("this cluster does not serve %s/%s (chart values webhook.enabled and subresources.enabled)",
-			subresources.Group, subresources.Version)
+	c, err := client.New(cfg, client.Options{Scheme: scheme.Scheme})
+	if err != nil {
+		return nil, fmt.Errorf("create client: %w", err)
 	}
-	return cfg, nil
+	clientset, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		return nil, fmt.Errorf("create clientset: %w", err)
+	}
+	resolver := &cli.GuestResolver{Client: c}
+	// Resolved on each connection: a port-forward outlives a guest restart
+	// or migration, which changes the launcher pod.
+	return func(ctx context.Context, in io.Reader, out io.Writer) error {
+		g, err := resolver.ResolveGuest(ctx, ns, guest)
+		if err != nil {
+			return err
+		}
+		if g.Status.Phase != swiftv1alpha1.SwiftGuestPhaseRunning {
+			return fmt.Errorf("guest %s/%s is not Running (phase: %s)", ns, guest, g.Status.Phase)
+		}
+		ip, err := subresources.GuestIP(g)
+		if err != nil {
+			return err
+		}
+		pod, err := resolver.ResolvePod(ctx, g)
+		if err != nil {
+			return err
+		}
+		return execPortBridge(ctx, cfg, clientset, pod, subresources.PortBridge(ip, port), in, out)
+	}, nil
+}
+
+// execPortBridge runs the port bridge in the launcher with in and out as its
+// stdio. No TTY: the stream is binary, and the end of in must reach socat.
+func execPortBridge(ctx context.Context, cfg *rest.Config, clientset kubernetes.Interface, pod *corev1.Pod, bridge string, in io.Reader, out io.Writer) error {
+	req := clientset.CoreV1().RESTClient().Post().
+		Resource("pods").Namespace(pod.Namespace).Name(pod.Name).SubResource("exec").
+		VersionedParams(&corev1.PodExecOptions{
+			Container: cli.LauncherContainer,
+			Command:   []string{"sh", "-c", bridge},
+			Stdin:     true,
+			Stdout:    true,
+			Stderr:    true,
+		}, clientgoscheme.ParameterCodec)
+	executor, err := remotecommand.NewSPDYExecutor(cfg, "POST", req.URL())
+	if err != nil {
+		return fmt.Errorf("create executor: %w", err)
+	}
+	err = executor.StreamWithContext(ctx, remotecommand.StreamOptions{Stdin: in, Stdout: out, Stderr: os.Stderr})
+	if err != nil && ctx.Err() == nil {
+		return fmt.Errorf("exec into launcher %s/%s: %w", pod.Namespace, pod.Name, err)
+	}
+	return nil
 }
 
 // pipeUntil pipes until either end finishes or ctx ends.
@@ -112,18 +203,13 @@ func runProxy(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := requireSubresources()
-	if err != nil {
-		return err
-	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	conn, err := subresources.Dial(ctx, cfg, getNamespace(), args[0], "portforward", url.Values{"port": {strconv.Itoa(port)}})
+	stream, err := guestPort(ctx, getNamespace(), args[0], port)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
-	return pipeUntil(ctx, conn, os.Stdin, os.Stdout)
+	return stream(ctx, os.Stdin, os.Stdout)
 }
 
 func runPortForward(cmd *cobra.Command, args []string) error {
@@ -139,17 +225,17 @@ func runPortForward(cmd *cobra.Command, args []string) error {
 	if _, err := parsePort(local); err != nil {
 		return err
 	}
-	cfg, err := requireSubresources()
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	ns := getNamespace()
+	stream, err := guestPort(ctx, ns, guest, remotePort)
 	if err != nil {
 		return err
 	}
-	ns := getNamespace()
 	ln, err := net.Listen("tcp", net.JoinHostPort(portForwardAddress, local))
 	if err != nil {
 		return err
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
 	context.AfterFunc(ctx, func() { _ = ln.Close() })
 	fmt.Fprintf(os.Stderr, "Forwarding from %s -> %s/%s:%d\n", ln.Addr(), ns, guest, remotePort)
 	for {
@@ -162,60 +248,9 @@ func runPortForward(cmd *cobra.Command, args []string) error {
 		}
 		go func(c net.Conn) {
 			defer c.Close()
-			conn, err := subresources.Dial(ctx, cfg, ns, guest, "portforward", url.Values{"port": {strconv.Itoa(remotePort)}})
-			if err != nil {
-				fmt.Fprintln(os.Stderr, "Error:", err)
-				return
-			}
-			defer conn.Close()
-			if err := pipeUntil(ctx, conn, c, c); err != nil {
+			if err := stream(ctx, c, c); err != nil {
 				fmt.Fprintln(os.Stderr, "Error:", err)
 			}
 		}(c)
 	}
-}
-
-// sshViaProxy runs the local OpenSSH client with this swiftctl as its
-// ProxyCommand: the key, agent, known_hosts and every ssh option stay on this
-// machine. The host key is recorded under GUEST.NS.swiftguest.
-func sshViaProxy(guest, user, identity string, identitySet bool, extra, remoteArgs []string) error {
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	proxy := []string{shellQuote(self)}
-	if kubeConfig.Kubeconfig != "" {
-		proxy = append(proxy, "--kubeconfig", shellQuote(kubeConfig.Kubeconfig))
-	}
-	if kubeConfig.Context != "" {
-		proxy = append(proxy, "--context", shellQuote(kubeConfig.Context))
-	}
-	ns := getNamespace()
-	proxy = append(proxy, "-n", shellQuote(ns), "proxy", shellQuote(guest), "22")
-	sshArgs := []string{
-		"-o", "ProxyCommand=" + strings.Join(proxy, " "),
-		"-o", "HostKeyAlias=" + guest + "." + ns + ".swiftguest",
-	}
-	if identitySet {
-		sshArgs = append(sshArgs, "-i", identity)
-	}
-	sshArgs = append(sshArgs, extra...)
-	sshArgs = append(sshArgs, user+"@"+guest)
-	if len(remoteArgs) > 0 {
-		sshArgs = append(sshArgs, "--")
-		sshArgs = append(sshArgs, remoteArgs...)
-	}
-	c := exec.Command("ssh", sshArgs...)
-	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-	err = c.Run()
-	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		os.Exit(ee.ExitCode())
-	}
-	return err
-}
-
-// shellQuote quotes s for the sh -c that runs a ProxyCommand.
-func shellQuote(s string) string {
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

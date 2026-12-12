@@ -317,7 +317,7 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "query parameter port must be 1-65535", http.StatusBadRequest)
 			return
 		}
-		ip, err := guestIP(guest)
+		ip, err := GuestIP(guest)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
@@ -370,8 +370,8 @@ func (s *Server) launcherPod(ctx context.Context, guest *swiftv1alpha1.SwiftGues
 	return pod, nil
 }
 
-// guestIP is the guest's primary IPv4 address as the launcher reaches it.
-func guestIP(guest *swiftv1alpha1.SwiftGuest) (netip.Addr, error) {
+// GuestIP is the guest's primary IPv4 address as the launcher reaches it.
+func GuestIP(guest *swiftv1alpha1.SwiftGuest) (netip.Addr, error) {
 	if guest.Status.Network == nil || guest.Status.Network.PrimaryIP == "" {
 		return netip.Addr{}, fmt.Errorf("guest %s/%s has no primary IP yet", guest.Namespace, guest.Name)
 	}

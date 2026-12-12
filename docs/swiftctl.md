@@ -75,23 +75,29 @@ SSH into the guest VM with your local `ssh`.
 swiftctl ssh [guest-name] [-- command...]
 ```
 
-**How it works:** Runs your local `ssh` with `swiftctl proxy <guest> 22` as its
-`ProxyCommand`, so the connection goes through the API server
-(`subresources.kubeswift.io`). Keys, agent, FIDO keys and `known_hosts` stay on
-your machine; the guest's host key is recorded as `<guest>.<namespace>.swiftguest`.
-On a cluster that does not serve that API (or with `--in-launcher`), it execs
-into the launcher pod and runs ssh there, as before.
+**How it works:** Runs your local `ssh` with `swiftctl proxy <guest> <port>` as
+its `ProxyCommand`, so the connection goes through the API server (see
+[Console and SSH transport](#console-and-ssh-transport)). Keys, agent, FIDO keys
+and `ssh_config` stay on your machine. `ssh` checks the guest's host key against
+your `known_hosts`, where it is recorded as `<guest>.<namespace>.swiftguest`
+(`[<guest>.<namespace>.swiftguest]:<port>` for a port other than 22).
 
 **Flags:**
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `-u`, `--user` | `kubeswift` | SSH username |
-| `-i`, `--identity` | `~/.ssh/id_rsa` | Path to SSH private key (local ssh: passed only when set) |
-| `--ssh-opt` | | Extra argument for the local ssh, repeatable (`--ssh-opt=-A`) |
-| `--in-launcher` | `false` | Run ssh inside the launcher pod (pod exec) |
+| `-i`, `--identity` | | SSH private key; without it, `ssh` picks from your agent and `~/.ssh` |
+| `-p`, `--port` | `22` | SSH port inside the guest |
+| `--ssh-opt` | | Extra argument for `ssh`, repeatable (`--ssh-opt=-A`) |
+| `--pod-exec` | `false` | Connect by pod exec even when the cluster serves the API |
+
+A guest recreated under the same name has a new host key, and `ssh` refuses it.
+Remove the old one with `ssh-keygen -R <guest>.<namespace>.swiftguest`. In a
+script, accept a first key with `--ssh-opt=-oStrictHostKeyChecking=accept-new`.
 
 **Requirements:**
+- An OpenSSH client (`ssh`) on your machine
 - Guest must be `phase=Running`
 - `status.network.primaryIP` must be populated
 - SSH public key must be injected via SwiftSeedProfile `ssh_authorized_keys`
@@ -103,6 +109,7 @@ into the launcher pod and runs ssh there, as before.
 swiftctl ssh sample
 swiftctl ssh sample -u ubuntu -i ~/.ssh/mykey
 swiftctl -n myns ssh my-guest -u fedora
+swiftctl ssh sample -p 2222
 swiftctl ssh sample -- uptime
 ```
 
@@ -116,7 +123,8 @@ Forward a local port to a port of the guest, through the API server.
 swiftctl port-forward [guest-name] [LOCAL_PORT:]REMOTE_PORT [--address 127.0.0.1]
 ```
 
-Needs `get swiftguests/portforward` in `subresources.kubeswift.io`.
+Needs `get swiftguests/portforward` in `subresources.kubeswift.io`, or
+`create pods/exec` on a cluster without that API (or with `--pod-exec`).
 
 ```bash
 swiftctl port-forward my-guest 8080:80
@@ -350,9 +358,9 @@ launcher, which runs privileged (exec there is root on the node).
 `kubeswift-vm-editor` grants both subresources. The guest needs no open port,
 Service or load balancer.
 
-On a cluster without the API, `console` and `ssh` exec into the launcher pod
-(`create pods/exec`), the way they did before; `port-forward` and `proxy` need
-the API.
+On a cluster without the API, all of these exec into the launcher pod instead
+(`create pods/exec`). The exec only carries the bytes: `swiftctl ssh` runs your
+local `ssh` either way, and no key reaches the launcher.
 
 ## Exit codes
 

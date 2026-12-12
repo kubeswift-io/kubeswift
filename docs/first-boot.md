@@ -68,7 +68,7 @@ You can substitute another Linux cloud image (e.g., Fedora, Debian) by editing `
 
 - **SSH access:** When using a SwiftSeedProfile with `ssh_authorized_keys`, the guest gets an IP on the pod network. See [guest-networking-ssh.md](guest-networking-ssh.md) for the full workflow (discover IP via `kubectl get swiftguest <name> -o jsonpath='{.status.network.primaryIP}'`, then `ssh kubeswift@<IP>`).
 
-  Or use swiftctl ssh for direct SSH access via the launcher pod:
+  Or use swiftctl ssh, which needs no network access to the guest IP:
 
   ```bash
   swiftctl ssh sample -i ~/.ssh/your-key

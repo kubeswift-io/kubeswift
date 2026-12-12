@@ -52,17 +52,6 @@ func (e *escapeReader) Read(p []byte) (n int, err error) {
 	return n, err
 }
 
-// fixedSizeQueue returns the initial terminal size once, then nil.
-type fixedSizeQueue struct {
-	size *remotecommand.TerminalSize
-}
-
-func (f *fixedSizeQueue) Next() *remotecommand.TerminalSize {
-	s := f.size
-	f.size = nil
-	return s
-}
-
 var consoleCmd = &cobra.Command{
 	Use:          "console [guest-name]",
 	Short:        "Attach to VM serial console",
