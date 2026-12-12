@@ -4,7 +4,21 @@ All notable changes to KubeSwift are documented here.
 
 ---
 
-## [Unreleased]
+## [v0.32.0] — 2026-12-12
+
+Security release. It closes a privilege escalation in which anyone who may edit pods in a namespace could drive the privileged launcher pods running there (GHSA-qhxf-4m2p-mcvg, high), and adds what operators need to keep tenants out of those pods: console, SSH and port-forward without pod exec, and a role to bind in place of `edit`. It also boots guests from a PVC you already have (#1047) and moves running guests to a new launcher by live migration (#866).
+
+### Upgrade
+
+- **Upgrade if people who are not cluster admins can edit pods where guests or sandboxes run.** The fix is a ValidatingAdmissionPolicy in the chart, on by default, and it protects running launchers as soon as the chart is upgraded. It needs Kubernetes 1.30 or later: on an older cluster it is not installed, and such a namespace stays node-admin territory. Anything of yours that annotates or patches launcher pods is now refused.
+- The policy does not cover `pods/exec` or creating privileged pods, which the built-in `edit` role also grants. Label namespaces that run only KubeSwift workloads `kubeswift.io/launcher-isolation: enforced`, and bind `kubeswift-vm-editor` there instead of `edit`. Neither is automatic.
+- **Three CRDs changed** (`swiftguests`, `swiftguestpools`, `swiftmigrations`), all additive. Apply `crds/` before `helm upgrade`: without them the API server drops `spec.rootPVCRef` and `spec.launcher`.
+- **New chart value `subresources.enabled`** (default `true`); no key was removed. With `webhook.enabled` the chart now registers the APIService `v1alpha1.subresources.kubeswift.io`, served by controller-manager. If you remove KubeSwift without `helm uninstall`, delete that APIService too: one with no backend keeps namespaces from finishing deletion.
+- **controller-manager gains cluster-wide `create pods/exec`**, for that API. A policy in the chart limits it to the console and port bridges in a launcher container (Kubernetes 1.30+).
+- **`swiftctl ssh` behaves differently:** it needs `ssh` installed locally, checks host keys, and `-i` has no default. See Changed.
+- A federation hub whose member clusters apply `config/samples/gateway/member-rbac.yaml` by hand: re-apply it there.
+- No launcher restarts: running guests, sandboxes and warm slots keep their launcher pod. The exposed-port fix (#1051) and the plaintext migration target check apply to launchers started on this release. To move a running guest without a restart, live-migrate it with `swiftctl migrate --upgrade-launcher`.
+- Twelve images, as in v0.31.0.
 
 ### Security
 
@@ -106,6 +120,8 @@ All notable changes to KubeSwift are documented here.
   the key); the first connection asks you to accept the guest's host key, and a
   guest recreated under the same name is refused until you run
   `ssh-keygen -R <guest>.<ns>.swiftguest`.
+- cosign v3.1.6 (was v3.1.4) in `sandbox-materialize` and `snapshot-oras`.
+  Signatures made with v2.6.5 still verify, and the other way round.
 - Release candidates build and sign `kubeswift-gateway` like stable releases
   (the last part of #512). An RC chart with the gateway enabled pulled a
   gateway tag that was never published.

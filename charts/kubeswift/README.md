@@ -212,6 +212,7 @@ point `ui.gateway.url` at an externally reachable gateway).
 | Parameter | Description | Default |
 |---|---|---|
 | `webhook.enabled` | Enable admission webhooks (runs the controller with `--webhook-enabled=true`). Requires cert-manager | `false` |
+| `subresources.enabled` | Serve `subresources.kubeswift.io` (a guest's console and port-forward) from controller-manager, so `swiftctl console`, `ssh` and `port-forward` need no pod exec. Takes effect only with `webhook.enabled`, whose certificate it uses | `true` |
 | `swiftGuest.allowedHostPathPrefixes` | Host-path prefixes a SwiftGuest may mount (virtio-fs `hostPath` shares, vhost-user socket directories). Empty denies every host path. Enforced by the controller, and at admission too when `webhook.enabled` | `[]` |
 | `swiftGuest.volumeHotplug.enabled` | Hot-plugged volumes (`SwiftVolumeAttachment`). New launcher pods mount kubelet's CSI `volumeDevices` directory read-only; guests started before it was on cannot hot-plug until they restart | `false` |
 | `swiftGuest.volumeHotplug.kubeletRootDir` | kubelet's `--root-dir` on the nodes that run guests | `/var/lib/kubelet` |
