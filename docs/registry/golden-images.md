@@ -62,9 +62,10 @@ reference it from `SwiftImage.spec.source.oci.digest` (a tag is mutable).
 
 ### Input format
 
-`publish` accepts a **raw** or **qcow2** disk. A qcow2 is detected by its header
-and converted to raw with `qemu-img convert -O raw` before chunking (the artifact
-always stores raw, which is what the import pipeline expects) — `qemu-img` must be
+`publish` accepts a **raw** or **qcow2** disk, also compressed with gzip or xz
+(recognised by content; a damaged or truncated file fails before anything is
+pushed). The decompressed and converted files go to `$TMPDIR`.
+A qcow2 is converted to raw with `qemu-img` before chunking (the artifact always stores raw, which is what the import pipeline expects) — `qemu-img` must be
 on `PATH`, and the conversion needs temporary disk space for the full raw size.
 Any other format: convert to raw yourself first.
 
@@ -84,7 +85,7 @@ before publishing. An anonymous push is used if no credentials are present
 | `--os-type` | `linux` | `linux` or `windows` (recorded in the artifact config) |
 | `--insecure` | `false` | Allow a plaintext (http) registry — **UNSAFE**, in-cluster/test only |
 | `--sign-key` | — | Path to a cosign private key; cosign-sign the pushed artifact |
-| `--keep-converted` | `false` | Keep the temp raw produced from a qcow2 input |
+| `--keep-converted` | `false` | Keep the temp raw made from a qcow2 or compressed input |
 
 ## Publish from the cluster — `SwiftImagePublish`
 

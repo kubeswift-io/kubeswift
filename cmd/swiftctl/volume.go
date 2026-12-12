@@ -25,9 +25,11 @@ import (
 
 var volumeCmd = &cobra.Command{
 	Use:   "volume",
-	Short: "Hot-plug Block PVCs into running guests (SwiftVolumeAttachment)",
-	Long: `Attach, detach and list hot-plugged volumes. Each command creates, deletes or
-lists SwiftVolumeAttachment objects; volume hotplug must be enabled in the chart
+	Short: "Import a disk image into a PVC; hot-plug PVCs into running guests",
+	Long: `"volume import" writes a disk image to a new PVC that a guest can boot from.
+
+Attach, detach and list work on hot-plugged volumes. They create, delete or list
+SwiftVolumeAttachment objects; volume hotplug must be enabled in the chart
 (swiftGuest.volumeHotplug.enabled).`,
 }
 

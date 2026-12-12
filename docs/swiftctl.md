@@ -341,6 +341,19 @@ socat -,raw,echo=0 UNIX-CONNECT:/var/lib/kubeswift/run/default-sample/serial.soc
 
 Press Ctrl+C or type `exit` to leave the debug shell.
 
+### volume import
+
+Create a PVC and write a disk image from an `https` URL to it, ready for
+`spec.rootPVCRef`. Raw or qcow2, plain or compressed with gzip or xz. See
+[Boot from an existing PVC](storage/existing-pvc.md#import-a-disk-image).
+
+```bash
+swiftctl volume import ubuntu-disk --size 10Gi --storage-class fast \
+  --from-url https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+```
+
+---
+
 ## Console and SSH transport
 
 With the chart's `webhook.enabled` and `subresources.enabled` (the default once
