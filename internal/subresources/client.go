@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/gorilla/websocket"
@@ -14,6 +16,7 @@ import (
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/rest"
 	wstransport "k8s.io/client-go/transport/websocket"
+	"k8s.io/streaming/pkg/httpstream"
 )
 
 // Available reports whether the cluster serves the subresources API (it is
@@ -55,10 +58,72 @@ func Dial(ctx context.Context, cfg *rest.Config, namespace, guest, sub string, q
 	}
 	conn, err := wstransport.Negotiate(rt, holder, req, Protocol)
 	if err != nil {
-		return nil, fmt.Errorf("open %s of %s/%s: %w", sub, namespace, guest, err)
+		return nil, dialError(namespace, guest, sub, err)
 	}
 	return conn, nil
 }
+
+// dialError names what stopped a stream from opening. Only the API server's
+// and this server's own answers are reworded; anything else keeps its text.
+func dialError(namespace, guest, sub string, err error) error {
+	code, msg := upgradeAnswer(err)
+	switch {
+	case code == http.StatusNotFound && strings.Contains(msg, "not found"):
+		return fmt.Errorf("SwiftGuest %s/%s not found", namespace, guest)
+	case code == http.StatusForbidden:
+		what := "open a port forward to"
+		if sub == "console" {
+			what = "open the console of"
+		}
+		return fmt.Errorf("not authorized to %s SwiftGuest %s/%s (needs get on swiftguests/%s in %s): %s",
+			what, namespace, guest, sub, Group, msg)
+	case code == http.StatusConflict && msg != "":
+		// The guest is not in a state to connect to; msg names it.
+		return errors.New(msg)
+	}
+	if code == 0 && msg == noReason {
+		return fmt.Errorf("open %s of SwiftGuest %s/%s: the server refused (is the guest running?)", sub, namespace, guest)
+	}
+	return fmt.Errorf("open %s of SwiftGuest %s/%s: %w", sub, namespace, guest, err)
+}
+
+// noReason stands for an answer that client-go made an empty Status of: text
+// from a v0.32.0 controller, which did not send a Status.
+const noReason = "no reason given"
+
+// upgradeAnswer is the HTTP status and text a refused upgrade was answered
+// with, or 0.
+func upgradeAnswer(err error) (int, string) {
+	var up *httpstream.UpgradeFailureError
+	if !errors.As(err, &up) {
+		return 0, ""
+	}
+	// The API server answers with a metav1.Status, this server with text,
+	// which client-go appends as "... (404 Not Found): text". Neither error
+	// type implements Unwrap.
+	if st, ok := up.Cause.(apierrors.APIStatus); ok {
+		if st.Status().Message == "" {
+			return 0, noReason
+		}
+		return int(st.Status().Code), st.Status().Message
+	}
+	_, answer, ok := strings.Cut(up.Cause.Error(), websocket.ErrBadHandshake.Error()+" (")
+	if !ok {
+		return 0, ""
+	}
+	status, msg, _ := strings.Cut(answer, ")")
+	code, _, _ := strings.Cut(status, " ")
+	n, err := strconv.Atoi(code)
+	if err != nil {
+		return 0, ""
+	}
+	return n, strings.TrimPrefix(msg, ": ")
+}
+
+// RemoteError is why the server ended a stream.
+type RemoteError struct{ Reason string }
+
+func (e *RemoteError) Error() string { return e.Reason }
 
 // Pipe copies in to the connection and the connection to out until the
 // remote end closes (returned as nil, or as the server's reason) or in ends
@@ -77,7 +142,7 @@ func Pipe(conn *websocket.Conn, in io.Reader, out io.Writer) error {
 					if ce.Code == websocket.CloseNormalClosure {
 						finish(nil)
 					} else {
-						finish(fmt.Errorf("remote: %s", ce.Text))
+						finish(&RemoteError{Reason: ce.Text})
 					}
 					return
 				}

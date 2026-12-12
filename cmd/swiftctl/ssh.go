@@ -117,6 +117,16 @@ func proxyQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// proxyErrorFileEnv names the file "swiftctl proxy" writes its failure to when
+// "swiftctl ssh" runs it. ssh follows a failed ProxyCommand with a line of its
+// own ("Connection closed by UNKNOWN port 65535"), so the cause is printed
+// after ssh has ended instead of above that line.
+const proxyErrorFileEnv = "SWIFTCTL_PROXY_ERROR_FILE"
+
+// sshFailed is ssh's exit status when the connection, not the remote command,
+// failed.
+const sshFailed = 255
+
 func runSSH(_ *cobra.Command, args []string) error {
 	if sshPort < 1 || sshPort > 65535 {
 		return fmt.Errorf("invalid port %d", sshPort)
@@ -147,10 +157,36 @@ func runSSH(_ *cobra.Command, args []string) error {
 		remote:     args[1:],
 	}.args()...)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	code, err := runSSHClient(c)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+	}
+	os.Exit(code)
+	return nil
+}
+
+// runSSHClient runs ssh and returns its exit status, and the tunnel's failure
+// when that is what ended it.
+func runSSHClient(c *exec.Cmd) (int, error) {
+	f, err := os.CreateTemp("", "swiftctl-ssh-*")
+	if err != nil {
+		return 1, err
+	}
+	_ = f.Close()
+	defer os.Remove(f.Name())
+	c.Env = append(os.Environ(), proxyErrorFileEnv+"="+f.Name())
+
 	err = c.Run()
 	var ee *exec.ExitError
-	if errors.As(err, &ee) {
-		os.Exit(ee.ExitCode())
+	if err != nil && !errors.As(err, &ee) {
+		return 1, err
 	}
-	return err
+	code := c.ProcessState.ExitCode()
+	if code != sshFailed {
+		return code, nil
+	}
+	if cause, rerr := os.ReadFile(f.Name()); rerr == nil && len(cause) > 0 {
+		return code, errors.New(string(cause))
+	}
+	return code, nil
 }

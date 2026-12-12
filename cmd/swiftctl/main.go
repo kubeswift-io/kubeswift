@@ -1,7 +1,9 @@
 package main
 
+import "os"
+
 func main() {
 	if err := rootCmd.Execute(); err != nil {
-		exitErr(err)
+		os.Exit(1) // cobra has printed it
 	}
 }
