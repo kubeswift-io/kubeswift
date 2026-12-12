@@ -272,7 +272,8 @@
     "webhook": {
       "additionalProperties": false,
       "properties": {
-        "enabled": {}
+        "enabled": {},
+        "evictionNamespaceSelector": {}
       }
     },
     "subresources": {

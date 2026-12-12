@@ -498,6 +498,14 @@ ui:
 # Admission webhooks (optional). Requires cert-manager. When enabled, controller-manager runs with --webhook-enabled=true.
 webhook:
   enabled: false
+  # A Kubernetes label selector for the namespaces whose pod evictions go through
+  # KubeSwift's eviction webhook, which migrates guests off a draining node.
+  # Empty: every namespace. Set it to spare unrelated namespaces the call, for
+  # example:
+  #   matchLabels: {kubeswift.io/guests: "true"}
+  # Guests in a namespace it leaves out are NOT migrated by a drain: their
+  # PodDisruptionBudget blocks the eviction until someone moves them.
+  evictionNamespaceSelector: {}
 
 # Aggregated API subresources.kubeswift.io: a SwiftGuest's serial console and
 # port-forward for users granted `get swiftguests/console` /
