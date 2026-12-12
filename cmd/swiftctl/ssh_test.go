@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
 	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/kubeswift-io/kubeswift/internal/subresources"
 )
 
 func TestSSHInvocationArgs(t *testing.T) {
@@ -71,5 +74,46 @@ func TestExpandPath(t *testing.T) {
 		if err != nil || got != want {
 			t.Errorf("expandPath(%q) = %q, %v; want %q", in, got, err, want)
 		}
+	}
+}
+
+// A stand-in ssh: the tunnel's failure is returned only when ssh itself
+// failed to connect.
+func TestRunSSHClient(t *testing.T) {
+	const fail = `printf 'SwiftGuest ns/g not found' > "$SWIFTCTL_PROXY_ERROR_FILE"; `
+	for _, tc := range []struct {
+		name, script string
+		code         int
+		cause        string
+	}{
+		{"tunnel failed", fail + "exit 255", 255, "SwiftGuest ns/g not found"},
+		{"ssh failed (authentication, host key)", "exit 255", 255, ""},
+		{"remote command failed", fail + "exit 3", 3, ""},
+		{"ok", "exit 0", 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, err := runSSHClient(exec.Command("sh", "-c", tc.script))
+			got := ""
+			if err != nil {
+				got = err.Error()
+			}
+			if code != tc.code || got != tc.cause {
+				t.Errorf("got (%d, %q), want (%d, %q)", code, got, tc.code, tc.cause)
+			}
+		})
+	}
+}
+
+func TestPortError(t *testing.T) {
+	if portError("ns", "g", 22, nil) != nil {
+		t.Error("nil became an error")
+	}
+	got := portError("ns", "g", 2222, &subresources.RemoteError{Reason: "Connection refused"}).Error()
+	if !strings.HasPrefix(got, "connection to TCP port 2222 on SwiftGuest ns/g was refused") {
+		t.Errorf("refused: %q", got)
+	}
+	got = portError("ns", "g", 2222, errors.New("No route to host")).Error()
+	if got != "connection to TCP port 2222 on SwiftGuest ns/g failed: No route to host" {
+		t.Errorf("other: %q", got)
 	}
 }

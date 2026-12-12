@@ -27,6 +27,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -279,10 +280,24 @@ func parseStreamPath(path string) (ns, name, sub string, ok bool) {
 	return p[0], p[2], p[3], true
 }
 
+// writeError answers as the API server does, with a Status. Plain text will
+// not do: client-go decodes any body that is valid YAML as a Status, and
+// "launcher pod: not found" became an empty one.
+func writeError(w http.ResponseWriter, code int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(metav1.Status{
+		TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"},
+		Status:   metav1.StatusFailure,
+		Message:  msg,
+		Code:     int32(code),
+	})
+}
+
 func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
 	user, err := s.fromAPIServer(r)
 	if err != nil {
-		http.Error(w, "unauthorized: "+err.Error(), http.StatusUnauthorized)
+		writeError(w, http.StatusUnauthorized, "unauthorized: "+err.Error())
 		return
 	}
 	ns, name, sub, ok := parseStreamPath(r.URL.Path)
@@ -291,19 +306,23 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != http.MethodGet {
-		http.Error(w, "use GET with a websocket upgrade", http.StatusMethodNotAllowed)
+		writeError(w, http.StatusMethodNotAllowed, "use GET with a websocket upgrade")
 		return
 	}
 	ctx := r.Context()
 
 	guest := &swiftv1alpha1.SwiftGuest{}
 	if err := s.Reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, guest); err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+		code := http.StatusInternalServerError
+		if apierrors.IsNotFound(err) {
+			code = http.StatusNotFound
+		}
+		writeError(w, code, err.Error())
 		return
 	}
 	pod, err := s.launcherPod(ctx, guest)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
 
@@ -314,12 +333,12 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
 	case "portforward":
 		port, err := strconv.Atoi(r.URL.Query().Get("port"))
 		if err != nil || port < 1 || port > 65535 {
-			http.Error(w, "query parameter port must be 1-65535", http.StatusBadRequest)
+			writeError(w, http.StatusBadRequest, "query parameter port must be 1-65535")
 			return
 		}
 		ip, err := GuestIP(guest)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
+			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
 		command = PortBridge(ip, port)
@@ -359,6 +378,9 @@ func (s *Server) launcherPod(ctx context.Context, guest *swiftv1alpha1.SwiftGues
 	}
 	pod := &corev1.Pod{}
 	if err := s.Reader.Get(ctx, client.ObjectKey{Namespace: guest.Namespace, Name: guest.Status.PodRef.Name}, pod); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("guest %s/%s has no launcher pod (is it running?)", guest.Namespace, guest.Name)
+		}
 		return nil, fmt.Errorf("launcher pod: %w", err)
 	}
 	if pod.Labels[actions.GuestLabel] != guest.Name || !metav1.IsControlledBy(pod, guest) {
@@ -396,6 +418,7 @@ func (s *Server) bridge(ctx context.Context, conn *websocket.Conn, pod *corev1.P
 			Command:   []string{"sh", "-c", command},
 			Stdin:     true,
 			Stdout:    true,
+			Stderr:    true,
 		}, scheme.ParameterCodec)
 	exec, err := remotecommand.NewSPDYExecutor(s.Config, "POST", req.URL())
 	if err != nil {
@@ -426,10 +449,48 @@ func (s *Server) bridge(ctx context.Context, conn *websocket.Conn, pod *corev1.P
 		}
 	}()
 
-	return exec.StreamWithContext(ctx, remotecommand.StreamOptions{
+	var stderr BridgeStderr
+	return stderr.Explain(exec.StreamWithContext(ctx, remotecommand.StreamOptions{
 		Stdin:  stdinR,
 		Stdout: &wsWriter{conn: conn},
-	})
+		Stderr: &stderr,
+	}))
+}
+
+// BridgeStderr keeps the start of a bridge's stderr, where socat says why it
+// could not connect.
+type BridgeStderr struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (b *BridgeStderr) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if room := 4096 - len(b.buf); room > 0 {
+		b.buf = append(b.buf, p[:min(room, len(p))]...)
+	}
+	return len(p), nil
+}
+
+// Explain replaces err, the bridge's exit status, with the reason on its
+// stderr: "Connection refused" for socat's
+// "... socat[7] E connect(5, AF=2 192.168.99.12:2222, 16): Connection refused".
+func (b *BridgeStderr) Explain(err error) error {
+	if err == nil {
+		return nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, line := range strings.Split(string(b.buf), "\n") {
+		if _, msg, ok := strings.Cut(line, "] E "); ok {
+			if i := strings.LastIndex(msg, "): "); i >= 0 {
+				msg = msg[i+len("): "):]
+			}
+			return errors.New(strings.TrimSpace(msg))
+		}
+	}
+	return err
 }
 
 // wsWriter sends each Write as one binary message.
