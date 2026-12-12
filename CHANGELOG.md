@@ -4,6 +4,26 @@ All notable changes to KubeSwift are documented here.
 
 ---
 
+## [v0.33.2] — 2026-12-12
+
+Corrects what `LauncherUpToDate` says about guests that cannot live-migrate.
+
+### Upgrade
+
+- Some outdated guests change from `Outdated` to `RestartRequired`, and move from `upgrade="live"` to `upgrade="restart"` in `kubeswift_guests_launcher_outdated`. Check alerts that use either.
+- No CRD or chart value changed. No launcher restarts. As after every chart upgrade, guests on an earlier launcher report `LauncherUpToDate=False`.
+- Twelve images, as in v0.33.1.
+
+### Fixed
+
+- `LauncherUpToDate` looked only at the launcher (#1069). A guest with a
+  ReadWriteOnce disk reported `Outdated` and promised a live migration that
+  admission then refused, and the gauge kept counting it as `live` after a
+  rollout. A guest that cannot live-migrate now reports `RestartRequired`, and the
+  message says why: its disks, VFIO devices, node-local virtio devices,
+  `sharedBaseDisk`, a primary UDN, or `spec.migration.enabled: false`. A
+  hot-plugged volume does not count, because it can be detached.
+
 ## [v0.33.1] — 2026-12-12
 
 Fixes `swiftctl volume import` in the released binaries.
