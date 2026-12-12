@@ -124,6 +124,9 @@ restart drift (an event-accumulated gauge would reset to 0 on restart):
 
 `kubeswift_guests{namespace,phase}`, `kubeswift_guests_by_node{node,hypervisor}`,
 `kubeswift_guests_by_boot_source{source}`,
+`kubeswift_guests_launcher_outdated{namespace,upgrade}` (running guests not on
+the controller's current launcher; `upgrade` is `live` or `restart`, the way to
+move them. See [Updating running guests](../migration/phase-3b.md#updating-running-guests)),
 `kubeswift_pool_replicas{namespace,pool,state}`,
 `kubeswift_images{namespace,phase}`, `kubeswift_kernels{phase}`,
 `kubeswift_snapshots{namespace,phase}`, `kubeswift_migrations_active{mode}`,

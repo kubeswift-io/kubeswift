@@ -90,6 +90,10 @@ const (
 	// lastTransitionTime starts the short wait for the source's own
 	// report before cutover proceeds without it.
 	SwiftMigrationConditionDestinationRunning = "DestinationRunning"
+	// SwiftMigrationConditionLauncherUpgrade is False when spec.launcher
+	// UpgradeIfCompatible kept the guest on its launcher; the message says
+	// why it could not move to the current one.
+	SwiftMigrationConditionLauncherUpgrade = "LauncherUpgrade"
 )
 
 // Standard condition reasons for live-mode conditions.
@@ -300,6 +304,9 @@ const (
 	// SwiftMigrationLauncherUpgrade moves the guest to the controller's
 	// current launcher image.
 	SwiftMigrationLauncherUpgrade SwiftMigrationLauncher = "Upgrade"
+	// SwiftMigrationLauncherUpgradeIfCompatible is Upgrade when the guest can
+	// move to the current launcher, else Keep.
+	SwiftMigrationLauncherUpgradeIfCompatible SwiftMigrationLauncher = "UpgradeIfCompatible"
 )
 
 // LauncherUpgradeStatus records a launcher move.
@@ -391,9 +398,12 @@ type SwiftMigrationSpec struct {
 	// and the two before it; a source outside that range, or one that does
 	// not report its version (launchers before v0.23.0), fails the migration
 	// at Validating with LauncherUpgradeUnsupported (it does not fall back to
-	// Keep). An offline migration always starts the current launcher, so the
-	// field matters for live migrations only.
-	// +kubebuilder:validation:Enum=Keep;Upgrade
+	// Keep). UpgradeIfCompatible does fall back to Keep in those cases, and
+	// says so in the LauncherUpgrade condition; node drains use it when the
+	// controller runs with --drain-launcher=UpgradeIfCompatible. An offline
+	// migration always starts the current launcher, so the field matters for
+	// live migrations only.
+	// +kubebuilder:validation:Enum=Keep;Upgrade;UpgradeIfCompatible
 	// +kubebuilder:default=Keep
 	// +optional
 	Launcher SwiftMigrationLauncher `json:"launcher,omitempty"`
@@ -590,7 +600,7 @@ type SwiftMigrationStatus struct {
 	// +optional
 	FailureReason FailureReasonCode `json:"failureReason,omitempty"`
 	// LauncherUpgrade records the launcher move chosen at Validating for
-	// spec.launcher Upgrade: the source and destination launcher images and
+	// spec.launcher Upgrade or UpgradeIfCompatible: the source and destination launcher images and
 	// Cloud Hypervisor versions. The destination pod is built against
 	// ToImage, recorded here so a controller upgrade during the migration
 	// does not change it.

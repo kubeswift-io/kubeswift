@@ -348,6 +348,14 @@
     "migration": {
       "additionalProperties": false,
       "properties": {
+        "drain": {
+          "additionalProperties": false,
+          "properties": {
+            "launcher": {
+              "enum": ["Keep", "UpgradeIfCompatible"]
+            }
+          }
+        },
         "mtls": {
           "additionalProperties": false,
           "properties": {

@@ -655,6 +655,14 @@ migration:
   mtls:
     enabled: false
 
+  # Node drain. A chart upgrade leaves running guests on the launcher
+  # (swiftletd and Cloud Hypervisor) they started with, and by default a drain
+  # moves them without changing that. UpgradeIfCompatible makes a drain's live
+  # migrations carry each guest to the current launcher too; a guest that
+  # Cloud Hypervisor cannot carry across keeps its launcher and still moves.
+  drain:
+    launcher: Keep   # Keep | UpgradeIfCompatible
+
 # SwiftGuest admission policy.
 swiftGuest:
   # Host-path prefixes a SwiftGuest may mount into its launcher pod, via

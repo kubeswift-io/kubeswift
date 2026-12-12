@@ -94,6 +94,9 @@ func main() {
 	webhookEnabled := flag.Bool("webhook-enabled", false, "Enable admission webhooks (requires TLS certs)")
 	podModeEnabled := flag.Bool("pod-mode-enabled", false, "Run Pods that name the kubeswift-microvm RuntimeClass in microVMs (pod mode): the stand-in controller, and with --webhook-enabled the pod-mode webhook")
 	podModeNamespace := flag.String("pod-mode-namespace", "kubeswift-sandboxes", "Namespace that holds every pod-mode SwiftSandbox and launcher")
+	drainLauncher := flag.String("drain-launcher", "Keep",
+		"Launcher a node drain's live migrations give the guest: Keep (the one it runs) or UpgradeIfCompatible "+
+			"(the current one when Cloud Hypervisor can carry the guest across, else Keep)")
 	migrationMTLSEnabled := flag.Bool("migration-mtls-enabled", false, "Enable the live-migration mTLS cert provisioner (Phase 3c; requires cert-manager)")
 	leaderElect := flag.Bool("leader-elect", false, "Enable leader election for controller manager")
 	scopedLauncherRBAC := flag.Bool("scoped-launcher-rbac", false,
@@ -622,10 +625,16 @@ func main() {
 	// marker (stamped by the eviction webhook) and creates a SwiftMigration to
 	// evacuate the guest. Always registered — it is a no-op until a marker
 	// appears (which only the eviction webhook stamps).
+	drainLauncherChoice, err := swiftdrain.ParseLauncher(*drainLauncher)
+	if err != nil {
+		klog.ErrorS(err, "invalid --drain-launcher")
+		os.Exit(1)
+	}
 	if err = (&swiftdrain.Reconciler{
 		Client:   mgr.GetClient(),
 		Scheme:   mgr.GetScheme(),
 		Recorder: mgr.GetEventRecorderFor("swiftdrain-controller"),
+		Launcher: drainLauncherChoice,
 	}).SetupWithManager(mgr); err != nil {
 		klog.ErrorS(err, "unable to create SwiftDrain controller")
 		os.Exit(1)

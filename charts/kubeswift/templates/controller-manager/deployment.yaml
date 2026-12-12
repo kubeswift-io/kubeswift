@@ -145,6 +145,9 @@ spec:
             {{- if .Values.migration.mtls.enabled }}
             - --migration-mtls-enabled=true
             {{- end }}
+            {{- with (.Values.migration.drain).launcher }}
+            - --drain-launcher={{ . }}
+            {{- end }}
             {{- if .Values.sandboxMaterialize.podMode.enabled }}
             - --pod-mode-enabled=true
             - --pod-mode-namespace={{ .Values.sandboxMaterialize.podMode.namespace }}

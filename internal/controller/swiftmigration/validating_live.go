@@ -172,17 +172,12 @@ func (r *SwiftMigrationReconciler) handleValidatingLive(
 		return res
 	}
 
-	// launcher: Upgrade (#866): the destination runs the controller's
-	// current launcher instead of a copy of the source's. Decided once and
-	// recorded, so a controller upgrade mid-migration does not move the
-	// target; refused here, before any destination exists, when Cloud
-	// Hypervisor cannot carry the guest across.
-	if mig.Spec.Launcher == migrationv1alpha1.SwiftMigrationLauncherUpgrade && status.LauncherUpgrade == nil {
-		plan, refusal := launcherUpgradePlan(&srcPod)
-		if refusal != "" {
-			return phaseFailure("launcher: Upgrade: "+refusal, migrationv1alpha1.FailureReasonLauncherUpgradeUnsupported)
-		}
-		status.LauncherUpgrade = plan
+	// spec.launcher (#866): the destination runs the controller's current
+	// launcher instead of a copy of the source's. Decided before any
+	// destination exists: refused when Cloud Hypervisor cannot carry the
+	// guest across, or kept on its launcher for UpgradeIfCompatible.
+	if res := r.planLauncher(mig, status, &srcPod); res != nil {
+		return res
 	}
 
 	// A clone restored copyonwrite runs from a private mapping of its

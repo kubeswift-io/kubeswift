@@ -164,7 +164,9 @@ annotation-only and not persisted to status.
   update. A refused upgrade does not fall back to `Keep`; create the
   migration again without `launcher`, or restart the guest. `Upgrade`
   with `mode: offline` is rejected at admission (an offline migration
-  always starts the current launcher).
+  always starts the current launcher). `UpgradeIfCompatible` migrates the
+  guest on its own launcher instead of refusing, and reports that in the
+  `LauncherUpgrade` condition.
 - **The source launcher pod must be unmodified.** A live migration refuses
   (`ImageTagMismatch`) to copy a source pod whose spec was changed after the
   controller created it, such as a patched container or init-container
@@ -219,3 +221,32 @@ annotation-only and not persisted to status.
 - PR 2 (#64/#65) — controller live-mode integration.
 - PR 3 — this UX surface (`--preferred-mode`, `describe` Transfer +
   progress, `Transfer` printer column, this runbook).
+
+## Updating running guests
+
+A KubeSwift upgrade does not touch running guests. Each one reports whether it
+still runs an older launcher:
+
+```bash
+kubectl get swiftguest -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,CURRENT:.status.conditions[?(@.type=="LauncherUpToDate")].status,WHY:.status.conditions[?(@.type=="LauncherUpToDate")].reason'
+```
+
+`Outdated` guests can move without a restart. Roll them one at a time:
+
+```bash
+swiftctl guest upgrade-launcher --all-outdated -A --dry-run
+swiftctl guest upgrade-launcher --all-outdated -A --allow-ip-change
+```
+
+You can also name guests, or take every outdated one on a node with `--node`.
+Each guest is live-migrated to another node, the one given with `--to` or one
+with room for it. The rollout waits for each migration and stops at the first
+that fails; that guest keeps running where it was. Guests that cannot
+live-migrate are listed and skipped, with the reason. Leave out
+`--allow-ip-change` to skip the guests whose IP would change.
+
+`RestartRequired` guests (a launcher from before v0.23.0, or a Cloud Hypervisor
+the current one cannot receive from) move when they are restarted.
+
+To update guests as nodes are drained, set `migration.drain.launcher`; see
+[Phase 4](phase-4.md#per-guest-drain-policy).

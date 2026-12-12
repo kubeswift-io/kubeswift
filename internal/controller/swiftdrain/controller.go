@@ -48,6 +48,24 @@ type Reconciler struct {
 	client.Client
 	Scheme   *runtime.Scheme
 	Recorder record.EventRecorder
+	// Launcher is spec.launcher of the migrations a drain creates
+	// (--drain-launcher). Empty leaves the CRD default, Keep.
+	Launcher migrationv1alpha1.SwiftMigrationLauncher
+}
+
+// ParseLauncher validates --drain-launcher. Upgrade is not a choice: a drain
+// must not stall on a guest that cannot move to the current launcher. Keep
+// (or empty) is returned empty, so a drain works against a SwiftMigration CRD
+// that predates the field.
+func ParseLauncher(v string) (migrationv1alpha1.SwiftMigrationLauncher, error) {
+	switch l := migrationv1alpha1.SwiftMigrationLauncher(v); l {
+	case "", migrationv1alpha1.SwiftMigrationLauncherKeep:
+		return "", nil
+	case migrationv1alpha1.SwiftMigrationLauncherUpgradeIfCompatible:
+		return l, nil
+	default:
+		return "", fmt.Errorf("%q is not a drain launcher (Keep|UpgradeIfCompatible)", v)
+	}
 }
 
 // Reconcile implements the drain state machine for one SwiftGuest.
@@ -118,7 +136,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 
-	target, err := r.selectTarget(ctx, &guest, drainingNode)
+	target, err := SelectTarget(ctx, r.Client, &guest, drainingNode)
 	if err != nil {
 		r.event(&guest, corev1.EventTypeWarning, "DrainNoTarget",
 			fmt.Sprintf("cannot evacuate %q from %q: %v — drain stalls safely until capacity frees up", guest.Name, drainingNode, err))
@@ -175,6 +193,7 @@ func (r *Reconciler) createDrainMigration(ctx context.Context, guest *swiftv1alp
 			Target:   migrationv1alpha1.SwiftMigrationTarget{NodeName: target},
 			Mode:     mode,
 			Reason:   "node-drain",
+			Launcher: r.Launcher,
 			// Drain is an operator-initiated evacuation: the guest must move,
 			// so opt into the cross-node IP change inherent to default
 			// node-local networking. Without this the migration webhook
