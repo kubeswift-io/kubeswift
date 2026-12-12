@@ -104,23 +104,52 @@ A PVC that does not exist yet is not an error either: the guest waits
 | SwiftGuestPool template | refused: the replicas would share a disk |
 | SwiftGuestClass with `sharedBaseDisk` | refused |
 
-## Example: import an appliance disk
-
-Write the disk into a Block PVC with a Job:
+## Import a disk image
 
 ```bash
-kubectl apply -f config/samples/storage/existing-pvc-import.yaml
+swiftctl volume import appliance-disk --size 20Gi \
+  --from-url https://example.com/appliance.qcow2 --sha256 "$SUM"
 ```
+
+creates the PVC, writes the image to it and returns when a guest can boot from
+it. The image is raw or qcow2, plain or compressed with gzip or xz.
+
+| Flag | |
+|---|---|
+| `--from-url` | `https` URL, downloaded from inside the cluster. Anyone who can read Jobs in the namespace can read it, with any token in it |
+| `--sha256` | checksum of the file as downloaded, before decompression |
+| `--size`, `--storage-class`, `--volume-mode`, `--access-mode` | the PVC; `Block` and `ReadWriteOnce` by default |
+| `--node-selector` | labels of the node to import on. With a `WaitForFirstConsumer` storage class the disk is provisioned for that node, so choose one the guest can use too |
+| `--importer-image`, `--image-pull-secret` | for a registry mirror: the `swiftletd` image of the same version as `swiftctl`, which is the default |
+| `--detach`, `--timeout` | do not wait, or not as long |
+
+The import is an unprivileged Job, `appliance-disk-import`; the cluster's
+KubeSwift version does not matter. A qcow2 image also needs room on the node for
+the decompressed file.
+
+An existing PVC is never written. If the command was interrupted, the Job goes
+on; run the command again to see whether the import is running, has failed (and
+why) or is complete. After a failure the volume does not look like a disk: the
+partition table, or the name `image.raw`, is written last, and a guest that tries
+to boot it fails with `RootDiskUnsupported`.
+
+Kubernetes keeps a PVC while a pod refers to it, even a finished one. The command
+removes the pod of a completed import. After a failed or detached one, delete the
+Job along with the PVC, or the PVC stays in `Terminating`:
 
 ```bash
-kubectl wait --for=condition=complete job/appliance-import --timeout=15m
+kubectl delete job/appliance-disk-import pvc/appliance-disk
 ```
 
-Then boot from it (put your SSH key in the seed profile first):
+Then boot from it:
 
 ```bash
 kubectl apply -f config/samples/storage/existing-pvc-guest.yaml
 ```
 
-Create the guest after the import is complete. Created together, its launcher can
-start before the Job's pod exists and find an empty disk.
+(put your SSH key in its seed profile first). Create the guest after the import
+is complete: created together, its launcher can start before the import does and
+find an empty disk.
+
+Without `swiftctl`, [existing-pvc-import.yaml](../../config/samples/storage/existing-pvc-import.yaml)
+is a Job that does the same, without the checks.

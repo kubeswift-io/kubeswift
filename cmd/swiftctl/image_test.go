@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,5 +128,69 @@ func TestHumanizeBytes(t *testing.T) {
 		if got := humanizeBytes(tc.b); got != tc.want {
 			t.Errorf("humanizeBytes(%d) = %q, want %q", tc.b, got, tc.want)
 		}
+	}
+}
+
+func gzipped(t *testing.T, b []byte) []byte {
+	var out bytes.Buffer
+	w := gzip.NewWriter(&out)
+	_, _ = w.Write(b)
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+func TestEnsureRaw_Compressed(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	tmps := func() int { l, _ := os.ReadDir(os.TempDir()); return len(l) }
+	want := make([]byte, 3<<20)
+	copy(want[2<<20:], "data after a hole")
+	dir := t.TempDir()
+	write := func(name string, b []byte) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	packed := gzipped(t, want)
+	inputs := map[string]string{
+		"raw":                       write("plain", want),
+		"gzip, whatever it's named": write("disk.img", packed),
+	}
+	if qemu, err := exec.LookPath("qemu-img"); err == nil {
+		q := filepath.Join(dir, "d.qcow2")
+		if out, err := exec.Command(qemu, "convert", "-f", "raw", "-O", "qcow2", inputs["raw"], q).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		b, _ := os.ReadFile(q)
+		inputs["qcow2"] = q
+		inputs["qcow2 in gzip"] = write("d.qcow2.gz", gzipped(t, b))
+	}
+	for name, in := range inputs {
+		raw, cleanup, err := ensureRaw(&cobra.Command{}, in)
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got, _ := os.ReadFile(raw); !bytes.Equal(got, want) {
+			t.Errorf("%s: the disk differs", name)
+		}
+		cleanup()
+		if n := tmps(); n != 0 {
+			t.Errorf("%s: %d temporary files left", name, n)
+		}
+		if _, err := os.Stat(in); err != nil {
+			t.Errorf("%s: the input is gone: %v", name, err)
+		}
+	}
+
+	_, _, err := ensureRaw(&cobra.Command{}, write("cut.gz", packed[:len(packed)-9]))
+	if err == nil || !strings.Contains(err.Error(), "the gzip data is truncated") {
+		t.Errorf("truncated: %v", err)
+	}
+	if n := tmps(); n != 0 {
+		t.Errorf("truncated: %d temporary files left", n)
 	}
 }
