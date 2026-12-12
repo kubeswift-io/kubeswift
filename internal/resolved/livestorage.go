@@ -67,6 +67,15 @@ func LiveMigrationStorageError(guest *swiftv1alpha1.SwiftGuest, class *swiftv1al
 // the SwiftMigration admission webhook and the controller so the two cannot
 // drift.
 func LiveMigrationVolumesError(ctx context.Context, c client.Reader, guest *swiftv1alpha1.SwiftGuest) (gate error, err error) {
+	if gate, err := LiveMigrationSpecVolumesError(ctx, c, guest); gate != nil || err != nil {
+		return gate, err
+	}
+	return LiveMigrationHotplugError(ctx, c, guest)
+}
+
+// LiveMigrationSpecVolumesError is the part of LiveMigrationVolumesError for
+// the volumes in the guest's spec, which it keeps for as long as it runs.
+func LiveMigrationSpecVolumesError(ctx context.Context, c client.Reader, guest *swiftv1alpha1.SwiftGuest) (gate error, err error) {
 	check := func(what, pvcName string, needBlock bool) (error, error) {
 		return checkLivePVC(ctx, c, guest, what, pvcName, needBlock)
 	}
@@ -103,7 +112,7 @@ func LiveMigrationVolumesError(ctx context.Context, c client.Reader, guest *swif
 			return gate, err
 		}
 	}
-	return LiveMigrationHotplugError(ctx, c, guest)
+	return nil, nil
 }
 
 // LiveMigrationHotplugError is the part of LiveMigrationVolumesError for
