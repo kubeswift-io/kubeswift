@@ -4,6 +4,64 @@ All notable changes to KubeSwift are documented here.
 
 ---
 
+## [v0.33.0] — 2026-12-12
+
+Finishes the launcher upgrade by live migration: see which running guests are behind after a chart upgrade, and move them during node drains or with one command (#866). `swiftctl` can fill a PVC from a disk image for a guest to boot from (#1061), takes gzip and xz images (#1062), follows the namespace of your kubeconfig context (#1058), and says why an SSH connection failed (#1059).
+
+### Upgrade
+
+- **`swiftctl` without `-n` now uses the namespace of the selected kubeconfig context**, as `kubectl` does. It used to be `default`, always. Check scripts that rely on that, above all ones that stop, delete or restore: pass `-n` there.
+- **A node drain no longer moves guests to a node with a `NoSchedule` or `NoExecute` taint**, such as a control-plane node. If only tainted nodes have room, the drain waits, as it does when there is no capacity.
+- **One CRD changed**, `swiftmigrations`: `spec.launcher` takes a third value. Apply `crds/` before `helm upgrade`, and before you set `migration.drain.launcher: UpgradeIfCompatible`: without it the API server refuses the drain's migrations.
+- **New chart value `migration.drain.launcher`** (default `Keep`, as before). No key was removed.
+- After the upgrade, running guests report `LauncherUpToDate=False`. That is expected: no launcher restarts, and guests keep the one they started with until you move or restart them.
+- `swiftctl volume import` runs the `swiftletd` image of `swiftctl`'s own version, v0.33.0 or later. If nodes pull from a mirror, pass `--importer-image`.
+- `swiftctl ssh` can tell a refused port from other failures only with this release's controller.
+- Twelve images, as in v0.32.0.
+
+### Added
+
+- **See which guests run an old launcher** (#866). A running SwiftGuest has the
+  condition `LauncherUpToDate`: `Current`, `Outdated` (a live migration can move
+  it) or `RestartRequired`, with the reason. The gauge
+  `kubeswift_guests_launcher_outdated{namespace,upgrade="live"|"restart"}` counts
+  them.
+- **Upgrade launchers during drains** (#866): `migration.drain.launcher:
+  UpgradeIfCompatible`. It uses the new SwiftMigration `spec.launcher:
+  UpgradeIfCompatible`: a guest that Cloud Hypervisor cannot carry across still
+  moves, on its own launcher, and the migration says why (condition
+  `LauncherUpgrade`, event `LauncherKept`).
+- **`swiftctl guest upgrade-launcher`** (#866), for named guests, `--node` or
+  `--all-outdated`: one live migration at a time, stopping at the first that
+  fails. Guests that cannot live-migrate are listed and skipped, also by
+  `--dry-run`. See `docs/migration/phase-3b.md`.
+- **`swiftctl volume import`** (#1061) creates a PVC and writes a disk image from
+  an `https` URL to it, for `spec.rootPVCRef`: raw or qcow2, Block or Filesystem,
+  with `--sha256`. An unprivileged Job does the work. An existing PVC is never
+  written; run again, the command says whether the import is running, failed or
+  complete. A failed or interrupted import cannot be booted: the partition table,
+  or the name `image.raw`, is written last. It creates a Job, which
+  `kubeswift-vm-editor` does not allow. See `docs/storage/existing-pvc.md`.
+- **gzip and xz disk images** (#1062), raw or qcow2, in `swiftctl image publish`
+  and `swiftctl volume import`, recognised by content. A corrupt or truncated
+  file fails before anything is published.
+
+### Changed
+
+- `swiftctl` without `-n` uses the kubeconfig context's namespace (#1058). A
+  kubeconfig that cannot be read is an error, not a fall back to `default`.
+- `swiftctl ssh` ends with one line that says what failed (#1059): the guest was
+  not found, the port forward was denied, the guest refused the port, or the
+  tunnel broke. `ssh`'s own messages are unchanged.
+- The `subresources.kubeswift.io` API answers errors with a Kubernetes `Status`.
+  As plain text, some reached the client without their reason.
+
+### Fixed
+
+- A drain could pick a tainted node as the target of a migration: the destination
+  pod is bound to its node directly, so the scheduler never checked.
+- `swiftctl` printed every error twice.
+
 ## [v0.32.0] — 2026-12-12
 
 Security release. It closes a privilege escalation in which anyone who may edit pods in a namespace could drive the privileged launcher pods running there (GHSA-qhxf-4m2p-mcvg, high), and adds what operators need to keep tenants out of those pods: console, SSH and port-forward without pod exec, and a role to bind in place of `edit`. It also boots guests from a PVC you already have (#1047) and moves running guests to a new launcher by live migration (#866).
