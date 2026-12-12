@@ -241,12 +241,16 @@ swiftctl guest upgrade-launcher --all-outdated -A --allow-ip-change
 You can also name guests, or take every outdated one on a node with `--node`.
 Each guest is live-migrated to another node, the one given with `--to` or one
 with room for it. The rollout waits for each migration and stops at the first
-that fails; that guest keeps running where it was. Guests that cannot
-live-migrate are listed and skipped, with the reason. Leave out
+that fails; that guest keeps running where it was. A guest whose migration is
+refused is listed and skipped, with the reason. Leave out
 `--allow-ip-change` to skip the guests whose IP would change.
 
-`RestartRequired` guests (a launcher from before v0.23.0, or a Cloud Hypervisor
-the current one cannot receive from) move when they are restarted.
+`RestartRequired` guests move when they are restarted, and the condition's
+message says why a live migration cannot do it: a launcher from before v0.23.0, a
+Cloud Hypervisor the current one cannot receive from, or a guest that cannot
+live-migrate at all (GPU, ReadWriteOnce or Filesystem disks, `sharedBaseDisk`,
+node-local virtio devices, `spec.migration.enabled: false`). A hot-plugged volume
+does not count: detach it and the guest can move.
 
 To update guests as nodes are drained, set `migration.drain.launcher`; see
 [Phase 4](phase-4.md#per-guest-drain-policy).

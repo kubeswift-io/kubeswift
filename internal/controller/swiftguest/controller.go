@@ -902,6 +902,9 @@ func (r *SwiftGuestReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 		// whether the guest ever acquired an IP, so "Running with no IP forever"
 		// stops being invisible on the CR (#527).
 		MapNetworkReadyCondition(&guest, &existingPod, status)
+		if err := checkLauncherUpgradePath(ctx, r.Client, &guest, status); err != nil {
+			return ctrl.Result{}, err
+		}
 		// swiftletd refused what is on the guest's PVC.
 		if why := rootDiskUnsupported(&existingPod); why != "" {
 			setRootDiskHold(status, &guest.Status, &pvcHold{reasonRootDiskUnsupported, why})
