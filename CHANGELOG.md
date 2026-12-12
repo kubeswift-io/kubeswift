@@ -41,9 +41,9 @@ All notable changes to KubeSwift are documented here.
   as `get` in that group (granted by `kubeswift-vm-editor`). `swiftctl console`
   uses it; `swiftctl ssh` now runs your local `ssh` through it (`swiftctl proxy`
   as ProxyCommand: your keys, agent and `known_hosts`, host key recorded as
-  `<guest>.<ns>.swiftguest`; `--ssh-opt`, `--in-launcher` for the old path);
-  new `swiftctl port-forward` and `swiftctl proxy`. On clusters without the API,
-  console and ssh fall back to pod exec; that console bridge now runs over a
+  `<guest>.<ns>.swiftguest`); new `swiftctl port-forward` and `swiftctl proxy`.
+  On clusters without the API, they fall back to pod exec (`--pod-exec` forces
+  it for the port commands); that console bridge now runs over a
   pipe, not a TTY, so it no longer stays attached to the guest's serial socket
   after swiftctl exits. controller-manager gains cluster-wide
   `create pods/exec`, held by the new `kubeswift-controller-exec-gate` to the
@@ -86,6 +86,15 @@ All notable changes to KubeSwift are documented here.
 
 ### Changed
 
+- **`swiftctl ssh` always runs your local OpenSSH client** (#1048), also on a
+  cluster that does not serve `subresources.kubeswift.io`: there the connection
+  is carried by pod exec. It no longer copies the private key into the launcher
+  pod or turns off host-key checking, and it works with an SSH agent. New
+  `-p`/`--port` for the port inside the guest. **Behaviour changes:** `ssh` must
+  be installed locally; `-i` no longer defaults to `~/.ssh/id_rsa` (`ssh` picks
+  the key); the first connection asks you to accept the guest's host key, and a
+  guest recreated under the same name is refused until you run
+  `ssh-keygen -R <guest>.<ns>.swiftguest`.
 - Release candidates build and sign `kubeswift-gateway` like stable releases
   (the last part of #512). An RC chart with the gateway enabled pulled a
   gateway tag that was never published.

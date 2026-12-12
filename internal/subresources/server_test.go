@@ -95,11 +95,11 @@ func TestGuestIP(t *testing.T) {
 		}
 		return x
 	}
-	if ip, err := guestIP(g("192.168.99.12")); err != nil || ip.String() != "192.168.99.12" {
+	if ip, err := GuestIP(g("192.168.99.12")); err != nil || ip.String() != "192.168.99.12" {
 		t.Errorf("good IP: %v %v", ip, err)
 	}
 	for _, bad := range []string{"", "127.0.0.1", "0.0.0.0", "fd00::1", "224.0.0.1", "192.168.99.12; id", "host"} {
-		if _, err := guestIP(g(bad)); err == nil {
+		if _, err := GuestIP(g(bad)); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}

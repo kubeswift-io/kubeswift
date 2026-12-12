@@ -1,94 +1,41 @@
 package main
 
 import (
-	"context"
+	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/signal"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
-	"syscall"
 
 	"github.com/spf13/cobra"
-	"golang.org/x/term"
-	corev1 "k8s.io/api/core/v1"
-	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/remotecommand"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	"github.com/kubeswift-io/kubeswift/internal/cli"
-	"github.com/kubeswift-io/kubeswift/internal/scheme"
-
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 )
-
-// execStream runs one command in a pod container and wires the given streams to
-// it. A nil stream is not requested. Shared by the key-staging exec and the ssh
-// exec so both go through the same SPDY setup.
-func execStream(
-	ctx context.Context,
-	config *rest.Config,
-	clientset kubernetes.Interface,
-	namespace, podName, container string,
-	command []string,
-	stdin io.Reader,
-	stdout, stderr io.Writer,
-	tty bool,
-	sizeQueue remotecommand.TerminalSizeQueue,
-) error {
-	req := clientset.CoreV1().RESTClient().Post().
-		Resource("pods").
-		Namespace(namespace).
-		Name(podName).
-		SubResource("exec").
-		VersionedParams(&corev1.PodExecOptions{
-			Container: container,
-			Command:   command,
-			Stdin:     stdin != nil,
-			Stdout:    stdout != nil,
-			Stderr:    stderr != nil,
-			TTY:       tty,
-		}, clientgoscheme.ParameterCodec)
-
-	executor, err := remotecommand.NewSPDYExecutor(config, "POST", req.URL())
-	if err != nil {
-		return fmt.Errorf("create executor: %w", err)
-	}
-	return executor.StreamWithContext(ctx, remotecommand.StreamOptions{
-		Stdin:             stdin,
-		Stdout:            stdout,
-		Stderr:            stderr,
-		Tty:               tty,
-		TerminalSizeQueue: sizeQueue,
-	})
-}
 
 var (
 	sshUser     string
 	sshIdentity string
+	sshPort     int
+	sshOpts     []string
 )
 
 var sshCmd = &cobra.Command{
 	Use:          "ssh [guest-name] [-- command...]",
 	Short:        "SSH into the guest VM",
 	SilenceUsage: true,
-	Long: `SSH into the guest VM.
+	Long: `SSH into the guest VM with your local ssh.
 
-When the cluster serves subresources.kubeswift.io, runs your local ssh with
-"swiftctl proxy" as its ProxyCommand: your keys and agent stay on this machine,
-known_hosts records the guest as GUEST.NS.swiftguest, and --ssh-opt passes any
-other ssh option. Needs get swiftguests/portforward in that group, no pod exec.
+Runs ssh with "swiftctl proxy" as its ProxyCommand. Your keys, agent and
+ssh_config stay on this machine, and ssh verifies the guest's host key against
+known_hosts, under the name GUEST.NS.swiftguest. The connection goes through
+the API server, so the guest needs no Service (see "swiftctl proxy --help").
+The guest must be Running with status.network.primaryIP set.
 
-Otherwise (older clusters) execs into the launcher pod and runs ssh there with
-the key from -i. Requires the guest to be Running with status.network.primaryIP.
-
-With no trailing command, opens an interactive shell (requires a terminal). Pass a
-command after "--" to run it non-interactively and return its output, like
-"ssh host <command>" or "kubectl exec pod -- <command>".`,
+With no trailing command, opens an interactive shell. Pass a command after "--"
+to run it and return its output and exit code, like "ssh host <command>".`,
 	Example: `  swiftctl ssh sample
   swiftctl ssh -u ubuntu -i ~/.ssh/mykey sample
+  swiftctl ssh -p 2222 --ssh-opt=-A sample
   swiftctl ssh sample -- 'uptime; cat /tmp/counter'`,
 	Args: cobra.MinimumNArgs(1),
 	RunE: runSSH,
@@ -96,183 +43,114 @@ command after "--" to run it non-interactively and return its output, like
 
 func init() {
 	sshCmd.Flags().StringVarP(&sshUser, "user", "u", "kubeswift", "SSH username")
-	sshCmd.Flags().StringVarP(&sshIdentity, "identity", "i", "~/.ssh/id_rsa", "Path to SSH private key (local ssh: passed as -i only when set)")
-	sshCmd.Flags().StringArrayVar(&sshOpts, "ssh-opt", nil, "Extra argument for the local ssh client, repeatable (e.g. --ssh-opt=-A)")
-	sshCmd.Flags().BoolVar(&sshInLauncher, "in-launcher", false, "Run ssh inside the launcher pod (pod exec) even when the subresources API is served")
-}
-
-var (
-	sshOpts       []string
-	sshInLauncher bool
-)
-
-// sshExecCommand builds the launcher exec command that runs ssh to the guest.
-// Every value is a quoted positional arg, so the untrusted primaryIP (a pod
-// annotation) and the user cannot inject shell: $1 keyPath, $2 user, $3 host,
-// $4 optional joined remote command. The EXIT trap removes the staged key even
-// if ssh is interrupted (no `exec`, so the trap still fires), and ssh's exit
-// code is propagated. The private key is never referenced here — only its path.
-func sshExecCommand(keyPath, user, host string, remoteArgs []string) []string {
-	const script = `trap 'rm -f "$1"' EXIT; ` +
-		`ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -i "$1" "$2"@"$3" ${4:+"$4"}; exit $?`
-	command := []string{"sh", "-c", script, "swiftctl-ssh", keyPath, user, host}
-	if len(remoteArgs) > 0 {
-		// ssh concatenates its trailing args with spaces, so joining matches
-		// `ssh host a b c`.
-		command = append(command, strings.Join(remoteArgs, " "))
-	}
-	return command
+	sshCmd.Flags().StringVarP(&sshIdentity, "identity", "i", "", "SSH private key to use (default: ssh's own choice, from your agent and ~/.ssh)")
+	sshCmd.Flags().IntVarP(&sshPort, "port", "p", 22, "SSH port inside the guest")
+	sshCmd.Flags().StringArrayVar(&sshOpts, "ssh-opt", nil, "Extra argument for ssh, repeatable (e.g. --ssh-opt=-A)")
+	addPodExecFlag(sshCmd)
 }
 
 func expandPath(p string) (string, error) {
-	if !strings.HasPrefix(p, "~") {
+	if p != "~" && !strings.HasPrefix(p, "~/") {
 		return p, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("home dir: %w", err)
 	}
-	if p == "~" {
-		return home, nil
-	}
-	return filepath.Join(home, p[2:]), nil
+	return filepath.Join(home, p[1:]), nil
 }
 
-func runSSH(cmd *cobra.Command, args []string) error {
-	guestName := args[0]
-	remoteArgs := args[1:]
-	// Interactive shell when no command is given; otherwise run the command
-	// non-interactively and stream its output (ssh host <command> semantics).
-	interactive := len(remoteArgs) == 0
-	ns := getNamespace()
+// sshInvocation is one run of the local ssh client.
+type sshInvocation struct {
+	self                string // this swiftctl, run by ssh as the ProxyCommand
+	kubeconfig, context string
+	podExec             bool
+	namespace, guest    string
+	port                int
+	user, identity      string
+	extra, remote       []string
+}
 
-	if !sshInLauncher {
-		cfg, err := subresourcesConfig()
-		if err != nil {
-			return err
-		}
-		if cfg != nil {
-			identity, err := expandPath(sshIdentity)
-			if err != nil {
-				return err
-			}
-			return sshViaProxy(guestName, sshUser, identity, cmd.Flags().Changed("identity"), sshOpts, remoteArgs)
-		}
+// args builds the ssh arguments.
+func (s sshInvocation) args() []string {
+	proxy := []string{proxyQuote(s.self)}
+	if s.kubeconfig != "" {
+		proxy = append(proxy, "--kubeconfig", proxyQuote(s.kubeconfig))
 	}
+	if s.context != "" {
+		proxy = append(proxy, "--context", proxyQuote(s.context))
+	}
+	proxy = append(proxy, "-n", proxyQuote(s.namespace), "proxy")
+	if s.podExec {
+		proxy = append(proxy, "--pod-exec")
+	}
+	port := strconv.Itoa(s.port)
+	proxy = append(proxy, proxyQuote(s.guest), port)
 
-	config, err := kubeConfig.ToRESTConfig()
+	// ssh looks an alias up without the port, so a second sshd in the same
+	// guest needs its own name; known_hosts writes it this way too.
+	alias := s.guest + "." + s.namespace + ".swiftguest"
+	if s.port != 22 {
+		alias = "[" + alias + "]:" + port
+	}
+	args := []string{
+		"-o", "ProxyCommand=" + strings.Join(proxy, " "),
+		"-o", "HostKeyAlias=" + alias,
+		"-p", port,
+	}
+	if s.identity != "" {
+		args = append(args, "-i", s.identity)
+	}
+	args = append(args, s.extra...)
+	args = append(args, s.user+"@"+s.guest)
+	if len(s.remote) > 0 {
+		args = append(args, "--")
+		args = append(args, s.remote...)
+	}
+	return args
+}
+
+// proxyQuote quotes s for the shell that runs a ProxyCommand. ssh expands
+// %-tokens in the command first, so a literal % is doubled.
+func proxyQuote(s string) string {
+	s = strings.ReplaceAll(s, "%", "%%")
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func runSSH(_ *cobra.Command, args []string) error {
+	if sshPort < 1 || sshPort > 65535 {
+		return fmt.Errorf("invalid port %d", sshPort)
+	}
+	ssh, err := exec.LookPath("ssh")
 	if err != nil {
-		return fmt.Errorf("kubeconfig: %w", err)
+		return fmt.Errorf("swiftctl ssh runs the local OpenSSH client: %w", err)
 	}
-
-	c, err := client.New(config, client.Options{Scheme: scheme.Scheme})
-	if err != nil {
-		return fmt.Errorf("create client: %w", err)
-	}
-
-	resolver := &cli.GuestResolver{Client: c}
-	ctx := context.Background()
-
-	guest, err := resolver.ResolveGuest(ctx, ns, guestName)
+	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-
-	if guest.Status.Phase != "Running" {
-		return fmt.Errorf("guest %s/%s is not Running (phase: %s)", ns, guestName, guest.Status.Phase)
-	}
-
-	if guest.Status.Network == nil || guest.Status.Network.PrimaryIP == "" {
-		return fmt.Errorf("guest %s/%s has no primaryIP (status.network.primaryIP not set)", ns, guestName)
-	}
-
-	primaryIP := guest.Status.Network.PrimaryIP
-
-	pod, err := resolver.ResolvePod(ctx, guest)
+	identity, err := expandPath(sshIdentity)
 	if err != nil {
 		return err
 	}
-
-	// Only an interactive shell needs a terminal; a "-- command" run is scriptable.
-	if interactive && !term.IsTerminal(int(os.Stdin.Fd())) {
-		return fmt.Errorf("stdin is not a terminal; run swiftctl ssh from an interactive terminal, or pass a command to run non-interactively: swiftctl ssh %s -- <command>", guestName)
+	c := exec.Command(ssh, sshInvocation{
+		self:       self,
+		kubeconfig: kubeConfig.Kubeconfig,
+		context:    kubeConfig.Context,
+		podExec:    viaPodExec,
+		namespace:  getNamespace(),
+		guest:      args[0],
+		port:       sshPort,
+		user:       sshUser,
+		identity:   identity,
+		extra:      sshOpts,
+		remote:     args[1:],
+	}.args()...)
+	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+	err = c.Run()
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		os.Exit(ee.ExitCode())
 	}
-
-	identityPath, err := expandPath(sshIdentity)
-	if err != nil {
-		return err
-	}
-
-	keyData, err := os.ReadFile(identityPath)
-	if err != nil {
-		return fmt.Errorf("read identity %q: %w", identityPath, err)
-	}
-
-	clientset, err := kubernetes.NewForConfig(config)
-	if err != nil {
-		return fmt.Errorf("create clientset: %w", err)
-	}
-
-	// Stage the private key into the launcher over the exec STDIN, never on a
-	// command line. The key used to ride a heredoc inside the exec command,
-	// which the apiserver records in its audit log's request URI and which shows
-	// in /proc/<pid>/cmdline of the sh process for the whole session — readable
-	// by anyone with exec ("console") into this privileged pod. Exec stdin
-	// content is not logged that way. This first exec reads the key from stdin
-	// into a mode-0600 temp file and prints its path; the ssh exec below runs
-	// `ssh -i <path>` and removes it on exit.
-	var keyPathBuf strings.Builder
-	stageCmd := []string{"sh", "-c", `K=$(mktemp) && chmod 600 "$K" && cat > "$K" && printf %s "$K"`}
-	if err := execStream(ctx, config, clientset, pod.Namespace, pod.Name, cli.LauncherContainer,
-		stageCmd, strings.NewReader(string(keyData)), &keyPathBuf, os.Stderr, false, nil); err != nil {
-		return fmt.Errorf("stage ssh key in launcher: %w", err)
-	}
-	keyPath := strings.TrimSpace(keyPathBuf.String())
-	if keyPath == "" || strings.ContainsAny(keyPath, " \t\r\n") {
-		return fmt.Errorf("staging ssh key: unexpected key path %q from launcher", keyPath)
-	}
-
-	command := sshExecCommand(keyPath, sshUser, primaryIP, remoteArgs)
-
-	var restore func()
-	if interactive {
-		if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
-			state, err := term.MakeRaw(fd)
-			if err != nil {
-				return fmt.Errorf("terminal raw mode: %w", err)
-			}
-			restore = func() { _ = term.Restore(fd, state) }
-			defer restore()
-		}
-	}
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		<-sigCh
-		cancel()
-	}()
-
-	var sizeQueue remotecommand.TerminalSizeQueue
-	if interactive {
-		if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
-			if w, h, err := term.GetSize(fd); err == nil {
-				sizeQueue = &fixedSizeQueue{size: &remotecommand.TerminalSize{Width: uint16(w), Height: uint16(h)}}
-			}
-		}
-	}
-
-	streamErr := execStream(ctx, config, clientset, pod.Namespace, pod.Name, cli.LauncherContainer,
-		command, os.Stdin, os.Stdout, os.Stderr, interactive, sizeQueue)
-	if streamErr != nil {
-		if ctx.Err() != nil {
-			return nil
-		}
-		return fmt.Errorf("failed to attach via SSH: %w", streamErr)
-	}
-
-	return nil
+	return err
 }

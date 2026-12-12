@@ -1,49 +1,75 @@
 package main
 
 import (
+	"os/exec"
+	"reflect"
 	"strings"
 	"testing"
 )
 
-// The private key must never appear in the ssh exec command — it is staged over
-// exec stdin into a temp file, and only the file PATH is referenced here. The
-// command must also pass the user and host as separate quoted positional args
-// so a hostile primaryIP (an unvalidated pod annotation) cannot inject shell.
-func TestSSHExecCommand_NoKeyAndInjectionSafe(t *testing.T) {
-	const keyPath = "/tmp/tmp.ABC123"
-	// A host that would break an unquoted `user@host` splice.
-	host := `10.0.0.5"; touch /pwned; echo "`
-	cmd := sshExecCommand(keyPath, "kubeswift", host, nil)
-
-	if len(cmd) < 4 || cmd[0] != "sh" || cmd[1] != "-c" {
-		t.Fatalf("unexpected command shape: %v", cmd)
+func TestSSHInvocationArgs(t *testing.T) {
+	got := sshInvocation{self: "/usr/bin/swiftctl", namespace: "ns1", guest: "g1", port: 22, user: "kubeswift"}.args()
+	want := []string{
+		"-o", "ProxyCommand='/usr/bin/swiftctl' -n 'ns1' proxy 'g1' 22",
+		"-o", "HostKeyAlias=g1.ns1.swiftguest",
+		"-p", "22",
+		"kubeswift@g1",
 	}
-	script := cmd[2]
-
-	// The host and user ride as positional args, not spliced into the script.
-	if strings.Contains(script, host) {
-		t.Error("host interpolated into the script text; must be a positional arg")
-	}
-	if strings.Contains(script, "touch /pwned") {
-		t.Error("host injection reached the script")
-	}
-	// The script references only the key PATH via $1, never key material.
-	if !strings.Contains(script, `-i "$1"`) {
-		t.Errorf("script does not reference the key by positional arg: %q", script)
-	}
-	// Positional args: $0 label, $1 keyPath, $2 user, $3 host.
-	if cmd[4] != keyPath || cmd[5] != "kubeswift" || cmd[6] != host {
-		t.Errorf("positional args = %v, want [.. %q kubeswift %q]", cmd[4:], keyPath, host)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("default args\n got %q\nwant %q", got, want)
 	}
 
-	// No trailing remote command for an interactive shell.
-	if len(cmd) != 7 {
-		t.Errorf("interactive command should have 7 elements, got %d: %v", len(cmd), cmd)
+	got = sshInvocation{
+		self: "/opt/my tools/swiftctl", kubeconfig: "/k%h/it's", context: "dev", podExec: true,
+		namespace: "ns1", guest: "g1", port: 2222, user: "ubuntu", identity: "/id",
+		extra: []string{"-A"}, remote: []string{"uptime", "-p"},
+	}.args()
+	want = []string{
+		"-o", `ProxyCommand='/opt/my tools/swiftctl' --kubeconfig '/k%%h/it'\''s' --context 'dev' -n 'ns1' proxy --pod-exec 'g1' 2222`,
+		"-o", "HostKeyAlias=[g1.ns1.swiftguest]:2222",
+		"-p", "2222",
+		"-i", "/id", "-A", "ubuntu@g1", "--", "uptime", "-p",
 	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("full args\n got %q\nwant %q", got, want)
+	}
+}
 
-	// A non-interactive run appends the joined remote command as one arg.
-	withCmd := sshExecCommand(keyPath, "kubeswift", "10.0.0.5", []string{"uptime", "&&", "id"})
-	if got := withCmd[len(withCmd)-1]; got != "uptime && id" {
-		t.Errorf("remote command arg = %q, want %q", got, "uptime && id")
+// The local ssh must never be told to skip host-key verification.
+func TestSSHInvocationKeepsHostKeyChecking(t *testing.T) {
+	s := strings.Join(sshInvocation{self: "x", namespace: "n", guest: "g", port: 22, user: "u"}.args(), " ")
+	for _, bad := range []string{"StrictHostKeyChecking", "UserKnownHostsFile"} {
+		if strings.Contains(s, bad) {
+			t.Errorf("args set %s: %s", bad, s)
+		}
+	}
+}
+
+// OpenSSH itself must accept the arguments and resolve them as intended.
+func TestSSHInvocationParsedByOpenSSH(t *testing.T) {
+	ssh, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skip("no ssh client")
+	}
+	args := sshInvocation{self: "/bin/swiftctl", namespace: "n", guest: "g", port: 2222, user: "u"}.args()
+	out, err := exec.Command(ssh, append([]string{"-G", "-F", "/dev/null"}, args...)...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("ssh -G: %v\n%s", err, out)
+	}
+	for _, want := range []string{"port 2222\n", "user u\n", "hostkeyalias [g.n.swiftguest]:2222\n",
+		"proxycommand '/bin/swiftctl' -n 'n' proxy 'g' 2222\n"} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("ssh -G lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestExpandPath(t *testing.T) {
+	t.Setenv("HOME", "/home/x")
+	for in, want := range map[string]string{"": "", "/a": "/a", "~": "/home/x", "~/.ssh/k": "/home/x/.ssh/k", "~other/k": "~other/k"} {
+		got, err := expandPath(in)
+		if err != nil || got != want {
+			t.Errorf("expandPath(%q) = %q, %v; want %q", in, got, err, want)
+		}
 	}
 }
