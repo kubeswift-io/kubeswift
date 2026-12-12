@@ -4,6 +4,26 @@ All notable changes to KubeSwift are documented here.
 
 ---
 
+## [v0.33.1] — 2026-12-12
+
+Fixes `swiftctl volume import` in the released binaries.
+
+### Upgrade
+
+- Replace `swiftctl` v0.33.0 with this one. Or keep it and pass `--importer-image ghcr.io/kubeswift-io/kubeswift/swiftletd:v0.33.0`.
+- Nothing changed in the cluster components, the CRDs or the chart values. No launcher restarts. After a chart upgrade, running guests report `LauncherUpToDate=False`, because the launcher image has a new tag.
+
+### Fixed
+
+- `swiftctl volume import` refused to run without `--importer-image` in the
+  v0.33.0 release binaries, with "this swiftctl is not a release (version
+  "0.33.0")". Release builds carry their version without a leading `v`, and the
+  check for a release expected one.
+
+### Docs
+
+- `docs/releases.md`: the **Verify release** workflow checks every image, not nine.
+
 ## [v0.33.0] — 2026-12-12
 
 Finishes the launcher upgrade by live migration: see which running guests are behind after a chart upgrade, and move them during node drains or with one command (#866). `swiftctl` can fill a PVC from a disk image for a guest to boot from (#1061), takes gzip and xz images (#1062), follows the namespace of your kubeconfig context (#1058), and says why an SSH connection failed (#1059).

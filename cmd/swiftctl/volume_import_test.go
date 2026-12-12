@@ -187,10 +187,13 @@ func TestVolumeImportValidate(t *testing.T) {
 }
 
 func TestDefaultImportImage(t *testing.T) {
-	if got, err := defaultImportImage("v0.33.0"); got != importImageRepo+":v0.33.0" || err != nil {
-		t.Errorf("release: %q, %v", got, err)
+	// Release CI stamps the version without the "v" (hack/version.sh).
+	for v, tag := range map[string]string{"0.33.1": "v0.33.1", "v0.33.1": "v0.33.1", "0.34.0-rc.1": "v0.34.0-rc.1"} {
+		if got, err := defaultImportImage(v); got != importImageRepo+":"+tag || err != nil {
+			t.Errorf("release %q: %q, %v", v, got, err)
+		}
 	}
-	for _, v := range []string{"dev", "0.33.0", "v0.33", "v0.33.0/x", ""} {
+	for _, v := range []string{"dev", "0.0.0-dev.a48b4c0", "v0.33", "v0.33.0/x", ""} {
 		if got, err := defaultImportImage(v); err == nil {
 			t.Errorf("%q: %q", v, got)
 		}
