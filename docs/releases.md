@@ -17,7 +17,7 @@ KubeSwift uses three release types: **dev** (main branch), **RC** (release candi
 helm install kubeswift oci://ghcr.io/kubeswift-io/charts/kubeswift --version 0.0.0-dev.a1b2c3d -n kubeswift-system --create-namespace
 
 # Stable
-helm install kubeswift oci://ghcr.io/kubeswift-io/charts/kubeswift --version 0.33.0 -n kubeswift-system --create-namespace
+helm install kubeswift oci://ghcr.io/kubeswift-io/charts/kubeswift --version 0.33.1 -n kubeswift-system --create-namespace
 ```
 
 ## CI workflows
@@ -124,7 +124,7 @@ before publishing, so a miss fails the release instead of shipping quietly.
 
 To re-check a published tag at any time, run the **Verify release** workflow
 (Actions → Verify release) with that tag; it verifies signatures and attestation
-presence for all nine images.
+presence for every image in the release.
 
 Verify an image signature and inspect its provenance/SBOM:
 

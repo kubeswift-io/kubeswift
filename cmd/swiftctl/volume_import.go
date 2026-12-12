@@ -170,15 +170,17 @@ func runVolumeImport(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-var releaseVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$`)
+var releaseVersion = regexp.MustCompile(`^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$`)
 
 // defaultImportImage is the importer released with this swiftctl, whatever
-// KubeSwift version the cluster runs.
-func defaultImportImage(v string) (string, error) {
-	if !releaseVersion.MatchString(v) {
-		return "", fmt.Errorf("this swiftctl is not a release (version %q): pass --importer-image", v)
+// KubeSwift version the cluster runs. Release builds are stamped without the
+// "v" their image tags have; 0.0.0-dev.<sha> is a build with no image.
+func defaultImportImage(version string) (string, error) {
+	v := strings.TrimPrefix(version, "v")
+	if !releaseVersion.MatchString(v) || strings.HasPrefix(v, "0.0.0-") {
+		return "", fmt.Errorf("this swiftctl is not a release (version %q): pass --importer-image", version)
 	}
-	return importImageRepo + ":" + v, nil
+	return importImageRepo + ":v" + v, nil
 }
 
 func (v *volumeImport) validate() error {
