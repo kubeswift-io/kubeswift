@@ -127,6 +127,12 @@ The import is an unprivileged Job, `appliance-disk-import`; the cluster's
 KubeSwift version does not matter. A qcow2 image also needs room on the node for
 the decompressed file.
 
+It needs `create` and `get` on PersistentVolumeClaims and Jobs, `list` and
+`delete` on pods, and `get` on `pods/log`. The `kubeswift-vm-editor` role is not
+enough: a Job creates pods, which that role leaves out on purpose. An
+administrator runs the import for such a namespace, or a SwiftImage does (the
+guest then gets its own copy).
+
 An existing PVC is never written. If the command was interrupted, the Job goes
 on; run the command again to see whether the import is running, has failed (and
 why) or is complete. After a failure the volume does not look like a disk: the
