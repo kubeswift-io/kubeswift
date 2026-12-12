@@ -4,6 +4,32 @@ All notable changes to KubeSwift are documented here.
 
 ---
 
+## [v0.33.3] — 2026-12-12
+
+Keeps KubeSwift's eviction webhook from holding up evictions of unrelated pods.
+
+### Upgrade
+
+- No CRD changed, and nothing needs configuring. No launcher restarts. As after every chart upgrade, guests on an earlier launcher report `LauncherUpToDate=False`.
+- One new chart value, `webhook.evictionNamespaceSelector`, empty by default: every namespace, as before. If you set it, label the namespaces that hold guests **first**. A drain does not migrate guests in a namespace it leaves out; their PodDisruptionBudget blocks the eviction until you move them.
+- The eviction webhook's timeout is now 3 s instead of 10 s.
+- Twelve images, as in v0.33.2.
+
+### Fixed
+
+- The API server sends every pod eviction in the cluster to the eviction webhook,
+  also on nodes without guests (#1071). If the webhook could not read the pod, it
+  answered `429`, whether or not the pod had anything to do with KubeSwift. It now
+  allows the eviction and logs the error: a running guest is still held by its
+  PodDisruptionBudget. A webhook that does not answer delays an eviction by at most
+  3 s.
+
+### Added
+
+- `webhook.evictionNamespaceSelector` limits which namespaces' evictions go through
+  the webhook (#1071). See
+  [Limiting which namespaces call the webhook](docs/migration/phase-4.md#limiting-which-namespaces-call-the-webhook).
+
 ## [v0.33.2] — 2026-12-12
 
 Corrects what `LauncherUpToDate` says about guests that cannot live-migrate.
