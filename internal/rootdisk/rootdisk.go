@@ -11,6 +11,9 @@
 // Every place that needs an existing guest's root PVC resolves it here. A guest
 // that has never had its disk restored in place resolves to the old name, so
 // nothing changes for it.
+//
+// A guest with spec.rootPVCRef boots from a PVC the operator owns (#1047). That
+// PVC is its root disk, whatever other PVCs exist, and it has no generations.
 package rootdisk
 
 import (
@@ -22,6 +25,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	swiftv1alpha1 "github.com/kubeswift-io/kubeswift/api/swift/v1alpha1"
 )
 
 const (
@@ -89,10 +94,13 @@ func Select(guest metav1.Object, pvcs []corev1.PersistentVolumeClaim) (string, i
 	return name, best
 }
 
-// Claim returns the name and generation of guest's current root-disk PVC. It
-// lists the guest's labelled PVCs through r; pass an uncached reader where a
+// Claim returns the name and generation of guest's current root-disk PVC: the
+// one spec.rootPVCRef names, else the guest's own. It lists the guest's labelled PVCs through r; pass an uncached reader where a
 // stale answer would boot the wrong disk.
-func Claim(ctx context.Context, r client.Reader, guest metav1.Object) (string, int, error) {
+func Claim(ctx context.Context, r client.Reader, guest *swiftv1alpha1.SwiftGuest) (string, int, error) {
+	if name := guest.RootPVC(); name != "" {
+		return name, 0, nil
+	}
 	var list corev1.PersistentVolumeClaimList
 	if err := r.List(ctx, &list, client.InNamespace(guest.GetNamespace()),
 		client.MatchingLabels{LabelGuest: guest.GetName(), LabelRole: RoleRootDisk}); err != nil {
@@ -116,4 +124,26 @@ func SnapshotsOf(ctx context.Context, r client.Reader, namespace, claim string) 
 		}
 	}
 	return out, nil
+}
+
+// PodUsing returns the name of a pod in namespace that mounts PVC claim and has
+// not finished, or "". A pod that is being deleted still counts: its VM may
+// still be writing.
+func PodUsing(ctx context.Context, r client.Reader, namespace, claim string) (string, error) {
+	var pods corev1.PodList
+	if err := r.List(ctx, &pods, client.InNamespace(namespace)); err != nil {
+		return "", fmt.Errorf("list pods in %s: %w", namespace, err)
+	}
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		for j := range p.Spec.Volumes {
+			if v := p.Spec.Volumes[j].PersistentVolumeClaim; v != nil && v.ClaimName == claim {
+				return p.Name, nil
+			}
+		}
+	}
+	return "", nil
 }

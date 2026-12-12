@@ -258,6 +258,9 @@ func TestInPlaceCSI_Refusals(t *testing.T) {
 		{"kernel boot", func(_ *snapshotv1alpha1.SwiftRestore, g *swiftv1alpha1.SwiftGuest) {
 			g.Spec.KernelRef = &corev1.LocalObjectReference{Name: "k"}
 		}, ReasonInPlaceUnsupported},
+		{"the operator's PVC", func(_ *snapshotv1alpha1.SwiftRestore, g *swiftv1alpha1.SwiftGuest) {
+			g.Spec.RootPVCRef = &corev1.LocalObjectReference{Name: "appliance"}
+		}, ReasonInPlaceUnsupported},
 		{"shared-base disk", func(_ *snapshotv1alpha1.SwiftRestore, g *swiftv1alpha1.SwiftGuest) {
 			g.Status.SharedBaseDisk = &swiftv1alpha1.SharedBaseDiskStatus{}
 		}, ReasonInPlaceUnsupported},
@@ -436,5 +439,25 @@ func TestInPlaceCSI_ReplacedDiskWithSnapshotsIsRetired(t *testing.T) {
 	}
 	if msg := msgOrEmpty(findReady(got)); !strings.Contains(msg, "kept until the VolumeSnapshots taken from it (vs1)") {
 		t.Errorf("Ready message = %q", msg)
+	}
+}
+
+// A copy of a guest that boots from its operator's PVC boots from the PVC the
+// restore made, never from the source's.
+func TestCSI_NewGuestFromARootPVCRefSource(t *testing.T) {
+	restore := makeRestore("r1", "default", "snap1", "copy", true)
+	source := runningGuest("g1")
+	source.Spec.ImageRef = nil
+	source.Spec.RootPVCRef = &corev1.LocalObjectReference{Name: "appliance"}
+	r, _ := newReconciler(t, restore, source)
+	target, err := r.ensureTargetGuest(t.Context(), restore, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := target.RootPVC(); got != rootPVCName("copy") {
+		t.Errorf("target rootPVCRef = %q, want %q", got, rootPVCName("copy"))
+	}
+	if source.RootPVC() != "appliance" {
+		t.Error("the source's spec was changed")
 	}
 }

@@ -373,6 +373,14 @@ func (r *Reconciler) reconcileOne(
 			phase, reason, msg = swiftv1alpha1.VolumeAttachmentFailed, swiftv1alpha1.VolumeAttachmentReasonVolumeUnsupported, m
 		} else if m := hotplug.SiblingRefusal(sva, earlier, &pvc); m != "" {
 			phase, reason, msg = swiftv1alpha1.VolumeAttachmentFailed, swiftv1alpha1.VolumeAttachmentReasonVolumeUnsupported, m
+		} else {
+			var guests swiftv1alpha1.SwiftGuestList
+			if err := r.List(ctx, &guests, client.InNamespace(sva.Namespace)); err != nil {
+				return outcome{}, err
+			}
+			if m := hotplug.RootDiskRefusal(sva, guests.Items); m != "" {
+				phase, reason, msg = swiftv1alpha1.VolumeAttachmentFailed, swiftv1alpha1.VolumeAttachmentReasonVolumeUnsupported, m
+			}
 		}
 	}
 	_, inSet := l.current[sva.Name]

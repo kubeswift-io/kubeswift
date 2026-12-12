@@ -29,10 +29,10 @@ All KubeSwift CRDs are `v1alpha1`. KubeSwift ships **22 CRDs across 10 API group
 
 ## Mutual exclusivity rules
 
-- `spec.imageRef` and `spec.kernelRef` on SwiftGuest are mutually exclusive.
+- A SwiftGuest has one boot source: exactly one of `spec.imageRef`, `spec.rootPVCRef`, `spec.kernelRef` and `spec.cloneFromSnapshot`.
 - `spec.gpuProfileRef` and `spec.kernelRef` on SwiftGuest are mutually exclusive (GPU boot requires disk boot with UEFI).
-- `spec.gpuProfileRef` can combine with `spec.imageRef`.
-- `spec.osType: windows` requires the disk-boot path (`imageRef`); it is incompatible with `kernelRef`. Windows boots on Cloud Hypervisor via the disk path — see [Windows overview](windows/overview.md).
+- `spec.gpuProfileRef` can combine with `spec.imageRef` or `spec.rootPVCRef`.
+- `spec.osType: windows` requires the disk-boot path (`imageRef` or `rootPVCRef`); it is incompatible with `kernelRef`. Windows boots on Cloud Hypervisor via the disk path — see [Windows overview](windows/overview.md).
 
 ---
 
@@ -49,9 +49,10 @@ Represents a running virtual machine instance.
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `osType` | enum | No | `linux` | Guest OS family: `linux` or `windows`. `windows` requires `imageRef` (disk boot); it selects the Cloud Hypervisor Windows path (`--cpus boot=N,nested=on,kvm_hyperv=on`, `--disk image_type=raw`) and cloudbase-init provisioning. See [Windows overview](windows/overview.md). |
-| `imageRef.name` | string | No | — | SwiftImage to boot from (disk boot). Mutually exclusive with `kernelRef`. |
-| `kernelRef.name` | string | No | — | SwiftKernel to boot from (kernel boot). Mutually exclusive with `imageRef` and `gpuProfileRef`. Incompatible with `osType: windows`. |
+| `osType` | enum | No | `linux` | Guest OS family: `linux` or `windows`. `windows` requires disk boot (`imageRef` or `rootPVCRef`); it selects the Cloud Hypervisor Windows path (`--cpus boot=N,nested=on,kvm_hyperv=on`, `--disk image_type=raw`) and cloudbase-init provisioning. See [Windows overview](windows/overview.md). |
+| `imageRef.name` | string | No | — | SwiftImage to boot from (disk boot). The guest gets its own copy, deleted with it. |
+| `rootPVCRef.name` | string | No | — | PVC in the guest's namespace that already holds a bootable raw disk. The guest boots from it without a copy, and it outlives the guest. Immutable. See [Boot from an existing PVC](storage/existing-pvc.md). |
+| `kernelRef.name` | string | No | — | SwiftKernel to boot from (kernel boot). Mutually exclusive with `gpuProfileRef`. Incompatible with `osType: windows`. |
 | `kernelCmdline` | string | No | — | Per-guest kernel command line override (kernel boot only). Overrides SwiftKernel's default cmdline. |
 | `guestClassRef.name` | string | Yes | — | SwiftGuestClass providing CPU, memory, and disk size. |
 | `seedProfileRef.name` | string | No | — | SwiftSeedProfile for cloud-init (disk boot only). Optional. |

@@ -2,8 +2,13 @@ package runtimeintent
 
 // Canonical mount paths. Must match SwiftGuest controller pod spec and swiftletd expectations.
 const (
-	DisksRootPath     = "/var/lib/kubeswift/disks/root"
-	DisksDataPath     = "/var/lib/kubeswift/disks/data"
+	DisksRootPath = "/var/lib/kubeswift/disks/root"
+	DisksDataPath = "/var/lib/kubeswift/disks/data"
+	// ExistingRootPath is where a Filesystem spec.rootPVCRef volume is mounted.
+	// DisksRootPath/image.raw is then a symlink swiftletd makes to image.raw or
+	// disk.img in it, so the disk path in the hypervisor's configuration (and
+	// in memory snapshots) is the same for every guest. Must match swiftletd.
+	ExistingRootPath  = "/var/lib/kubeswift/disks/root-pvc"
 	RootDiskImageFile = "image.raw" // Import job writes to PVC root; CH expects file path.
 	DataDiskImageFile = "image.raw" // Data disk uses the same PVC layout as root disk.
 	SeedPath          = "/var/lib/kubeswift/seed"

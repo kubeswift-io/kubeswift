@@ -9,6 +9,7 @@ mod egress_deny;
 mod egress_relay;
 mod egress_secrets;
 mod egress_vsock;
+mod existing_disk;
 mod hotplug;
 mod intent;
 mod kube_client;
@@ -178,6 +179,18 @@ fn main() {
                     intent.disk_path(),
                     seed_val
                 );
+            }
+
+            // A disk the operator laid out: check it, and find its file, before
+            // anything starts.
+            if intent.root_disk.existing {
+                if let Err(why) = existing_disk::prepare(
+                    Path::new(intent.disk_path()),
+                    Path::new(existing_disk::VOLUME_DIR),
+                ) {
+                    existing_disk::refuse(&why);
+                }
+                log::info!("root_disk_existing path={}", intent.disk_path());
             }
 
             let base_run_dir = swift_runtime::base_run_dir();

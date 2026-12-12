@@ -43,9 +43,16 @@ func (r *resolver) Resolve(ctx context.Context, guest *swiftv1alpha1.SwiftGuest)
 
 	hasImage := guest.Spec.ImageRef != nil
 	hasKernel := guest.Spec.KernelRef != nil
+	hasRootPVC := guest.Spec.RootPVCRef != nil
 
-	if hasImage == hasKernel {
-		return nil, &ResolutionError{Reason: "exactly one of imageRef or kernelRef must be set"}
+	sources := 0
+	for _, s := range []bool{hasImage, hasKernel, hasRootPVC} {
+		if s {
+			sources++
+		}
+	}
+	if sources != 1 {
+		return nil, &ResolutionError{Reason: "exactly one of imageRef, rootPVCRef or kernelRef must be set"}
 	}
 
 	// Fetch GuestClass (cluster-scoped)
@@ -56,9 +63,12 @@ func (r *resolver) Resolve(ctx context.Context, guest *swiftv1alpha1.SwiftGuest)
 
 	var rg *ResolvedGuest
 	var err error
-	if hasKernel {
+	switch {
+	case hasKernel:
 		rg, err = r.resolveKernelBoot(ctx, guest, guestClass)
-	} else {
+	case hasRootPVC:
+		rg, err = r.resolveRootPVC(ctx, guest, guestClass)
+	default:
 		rg, err = r.resolveDiskBoot(ctx, guest, guestClass)
 	}
 	if err != nil {

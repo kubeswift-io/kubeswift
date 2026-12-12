@@ -137,6 +137,10 @@ type RootDisk struct {
 	// (→ maybeRootDiskFromOCI) on this even though PreparedImage is empty (no
 	// image was resolved).
 	FromOCI bool `json:"fromOCI,omitempty"`
+	// ExistingPVC is the PVC spec.rootPVCRef names: the guest boots from it as
+	// it is. For a clone (cloneFromSnapshot) it is the source guest's, and says
+	// how the cloned volume is laid out, not which PVC the clone boots from.
+	ExistingPVC string `json:"existingPVC,omitempty"`
 }
 
 // Storage is the post-merge effective storage spec for controller-created
@@ -320,6 +324,10 @@ func (r *ResolvedGuest) GetRootDiskFormat() string {
 // treated as "Filesystem" by callers (the pre-W9 default). Used by
 // runtimeintent.Build to decide whether RootDisk.Path resolves to a
 // filesystem path or a Block device path.
+// GetRootDiskExisting reports whether the root disk is laid out by the
+// operator (spec.rootPVCRef, or a copy of such a disk).
+func (r *ResolvedGuest) GetRootDiskExisting() bool { return r.RootDisk.ExistingPVC != "" }
+
 // GetSharedBaseDevicePath returns the mapped shared-base root disk, or "".
 func (r *ResolvedGuest) GetSharedBaseDevicePath() string { return r.SharedBaseDevicePath }
 

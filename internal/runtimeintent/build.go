@@ -15,6 +15,8 @@ type ResolvedGuest interface {
 	// Cloud Hypervisor's --disk path=... which works for both file
 	// and device targets.
 	GetRootDiskVolumeMode() string
+	// GetRootDiskExisting reports whether the operator laid out the root disk.
+	GetRootDiskExisting() bool
 	// GetSharedBaseDevicePath returns the mapped shared-base root disk, or
 	// "" for a guest whose root disk is a PVC.
 	GetSharedBaseDevicePath() string
@@ -131,8 +133,9 @@ func Build(rg ResolvedGuest) *RuntimeIntent {
 
 	return &RuntimeIntent{
 		RootDisk: RootDiskSpec{
-			Path:   rootDiskPath,
-			Format: rg.GetRootDiskFormat(),
+			Path:     rootDiskPath,
+			Format:   rg.GetRootDiskFormat(),
+			Existing: rg.GetRootDiskExisting(),
 		},
 		SeedPath:            seedPath,
 		CPU:                 rg.GetCPU(),

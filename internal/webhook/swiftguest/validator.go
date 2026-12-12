@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	swiftv1alpha1 "github.com/kubeswift-io/kubeswift/api/swift/v1alpha1"
+	"github.com/kubeswift-io/kubeswift/internal/resolved"
 	"github.com/kubeswift-io/kubeswift/internal/webhook/hostpath"
 )
 
@@ -57,6 +58,11 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.O
 		(g.DeletionTimestamp != nil || equality.Semantic.DeepEqual(old.Spec, g.Spec)) {
 		return nil, nil
 	}
+	// The CRD refuses this too; here the message names both PVCs.
+	if old, ok := oldObj.(*swiftv1alpha1.SwiftGuest); ok && old.RootPVC() != g.RootPVC() {
+		return nil, fmt.Errorf("spec.rootPVCRef is immutable (%q -> %q); recreate the guest to boot another disk (the PVC is kept)",
+			old.RootPVC(), g.RootPVC())
+	}
 	return nil, validateSwiftGuest(g, v.AllowedHostPathPrefixes)
 }
 
@@ -72,16 +78,27 @@ func validateSwiftGuest(g *swiftv1alpha1.SwiftGuest, allowedHostPaths []string) 
 	hasImage := spec.ImageRef != nil && spec.ImageRef.Name != ""
 	hasKernel := spec.KernelRef != nil && spec.KernelRef.Name != ""
 	hasClone := spec.CloneFromSnapshot != nil
+	hasRootPVC := spec.RootPVCRef != nil
+	if hasRootPVC && spec.RootPVCRef.Name == "" {
+		return fmt.Errorf("spec.rootPVCRef.name is required")
+	}
 
-	// Exactly one boot source: imageRef, kernelRef, or cloneFromSnapshot.
+	// Exactly one boot source.
 	sources := 0
-	for _, s := range []bool{hasImage, hasKernel, hasClone} {
+	for _, s := range []bool{hasImage, hasRootPVC, hasKernel, hasClone} {
 		if s {
 			sources++
 		}
 	}
 	if sources != 1 {
-		return fmt.Errorf("exactly one of spec.imageRef, spec.kernelRef, or spec.cloneFromSnapshot must be set")
+		return fmt.Errorf("exactly one of spec.imageRef, spec.rootPVCRef, spec.kernelRef, or spec.cloneFromSnapshot must be set")
+	}
+
+	// The VM would have its root disk attached twice.
+	if hasRootPVC {
+		if what := resolved.ReferencedPVCs(g)[spec.RootPVCRef.Name]; what != "" {
+			return fmt.Errorf("PVC %s is spec.rootPVCRef and also the guest's %s", spec.RootPVCRef.Name, what)
+		}
 	}
 
 	if hasClone {
@@ -137,7 +154,7 @@ func validateSwiftGuest(g *swiftv1alpha1.SwiftGuest, allowedHostPaths []string) 
 	if spec.OSType == swiftv1alpha1.OSTypeWindows {
 		// Windows is disk-boot only — there is no Windows bzImage for kernel boot.
 		if hasKernel {
-			return fmt.Errorf("spec.osType: windows requires disk boot (spec.imageRef); kernel boot (spec.kernelRef) is Linux-only")
+			return fmt.Errorf("spec.osType: windows requires disk boot (spec.imageRef or spec.rootPVCRef); kernel boot (spec.kernelRef) is Linux-only")
 		}
 		// GPU passthrough to Windows is out of scope for v1.
 		if usesGPU(spec) {

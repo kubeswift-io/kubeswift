@@ -720,6 +720,10 @@ func rootDiskMount(rg *resolved.ResolvedGuest) (*corev1.VolumeMount, *corev1.Vol
 	if rg.Storage.VolumeMode == "Block" {
 		return nil, &corev1.VolumeDevice{Name: "root-disk", DevicePath: DiskRootDevicePath}
 	}
+	if rg.RootDisk.ExistingPVC != "" {
+		// swiftletd links DisksRootPath/image.raw to the disk file it finds.
+		return &corev1.VolumeMount{Name: "root-disk", MountPath: runtimeintent.ExistingRootPath}, nil
+	}
 	return &corev1.VolumeMount{Name: "root-disk", MountPath: DisksRootPath}, nil
 }
 

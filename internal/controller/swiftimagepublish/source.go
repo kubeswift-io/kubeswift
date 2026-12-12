@@ -170,6 +170,9 @@ func resolveSnapshotSource(ctx context.Context, c client.Reader, pub *imagev1alp
 		}
 		osType = img.Spec.OSType
 	}
+	if osType == "" && haveGuest {
+		osType = imagev1alpha1.OSType(guest.Spec.OSType)
+	}
 	if osType == "" {
 		osType = imagev1alpha1.OSTypeLinux
 	}

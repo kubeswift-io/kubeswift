@@ -9,10 +9,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	swiftv1alpha1 "github.com/kubeswift-io/kubeswift/api/swift/v1alpha1"
 )
 
-func guest() *metav1.ObjectMeta {
-	return &metav1.ObjectMeta{Name: "vm", Namespace: "ns", UID: types.UID("guest-uid")}
+func guest() *swiftv1alpha1.SwiftGuest {
+	return &swiftv1alpha1.SwiftGuest{ObjectMeta: metav1.ObjectMeta{Name: "vm", Namespace: "ns", UID: types.UID("guest-uid")}}
 }
 
 func genPVC(name string, gen string, ownerUID types.UID) corev1.PersistentVolumeClaim {
@@ -86,5 +88,12 @@ func TestClaimLists(t *testing.T) {
 	name, gen, err := Claim(context.Background(), c, guest())
 	if err != nil || name != "swiftguest-root-vm-g1" || gen != 1 {
 		t.Fatalf("Claim = %q, %d, %v", name, gen, err)
+	}
+	// spec.rootPVCRef names the disk, whatever PVCs carry the guest's labels.
+	g := guest()
+	g.Spec.RootPVCRef = &corev1.LocalObjectReference{Name: "appliance"}
+	name, gen, err = Claim(context.Background(), c, g)
+	if err != nil || name != "appliance" || gen != 0 {
+		t.Fatalf("Claim with rootPVCRef = %q, %d, %v", name, gen, err)
 	}
 }

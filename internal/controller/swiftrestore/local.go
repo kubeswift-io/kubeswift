@@ -263,6 +263,17 @@ func (r *SwiftRestoreReconciler) materializeRestoreTarget(
 		return true, 0, nil
 	}
 
+	// A clone target is created with the source's spec and gets its disk from the
+	// source's SwiftImage. A guest with rootPVCRef has none, and its PVC cannot be
+	// shared; cloneFromSnapshot copies that disk.
+	if pvc := source.RootPVC(); pvc != "" && !inPlace {
+		setPhase(status, snapshotv1alpha1.SwiftRestorePhaseFailed)
+		setReadyCondition(status, metav1.ConditionFalse, ReasonRootPVCUnsupported,
+			"SwiftGuest "+source.Name+" boots from PVC "+pvc+" (spec.rootPVCRef); to copy it from a memory snapshot, "+
+				"create a SwiftGuest with spec.cloneFromSnapshot")
+		return true, 0, nil
+	}
+
 	// Annotation set both branches write onto the target SwiftGuest.
 	// The SwiftGuest controller picks these up in buildPod() and routes
 	// to BuildRestorePod() instead of the normal disk-boot path.

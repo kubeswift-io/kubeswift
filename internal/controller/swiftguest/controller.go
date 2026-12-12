@@ -331,7 +331,11 @@ func (r *SwiftGuestReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 	// — a stopped guest, one held for placement — describing a disk it lacks.
 	if !(rg.SharedBaseDisk && !rg.HasKernel()) {
 		if reason, msg, ok := r.checkStorageReady(ctx, rg); ok {
-			SetStorageReadyCondition(status, true, "", "")
+			detail := ""
+			if claim := guest.RootPVC(); claim != "" {
+				detail = "Root disk is PVC " + claim + " (spec.rootPVCRef)"
+			}
+			SetStorageReadyCondition(status, true, "", detail)
 		} else {
 			SetStorageReadyCondition(status, false, reason, msg)
 		}
@@ -679,7 +683,13 @@ func (r *SwiftGuestReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 			}
 			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 		}
-	} else if (rg.PreparedImage.PVCName != "" || rg.RootDisk.FromOCI) && !rg.HasKernel() {
+	} else if claim := guest.RootPVC(); claim != "" {
+		// The operator's PVC is the root disk as it is: nothing is cloned,
+		// grown, labelled or owned (#1047). Whether it is free is checked just
+		// before the launcher is created.
+		rootDiskClone = &RootDiskCloneResult{PVCName: claim}
+		rg.PreparedImage.PVCName = claim
+	} else if (rg.PreparedImage.PVCName != "" || rg.RootDisk.FromOCI || rg.RootDisk.ExistingPVC != "") && !rg.HasKernel() {
 		res, err := r.EnsureRootDiskClone(ctx, &guest, rg)
 		if err != nil {
 			// Clone not ready — requeue, saying why on StorageReady (it used to
@@ -840,6 +850,19 @@ func (r *SwiftGuestReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 				return ctrl.Result{RequeueAfter: time.Second}, nil
 			}
 		}
+		// One VM per disk: wait while anything else uses a PVC the guest boots
+		// from, or one another guest boots from (#1047).
+		if hold, err := r.rootPVCHold(ctx, live); err != nil {
+			return ctrl.Result{}, err
+		} else if hold != nil {
+			logger.Info("not creating a launcher: "+hold.msg, "reason", hold.reason)
+			status.Phase = swiftv1alpha1.SwiftGuestPhaseScheduling
+			setRootDiskHold(status, &guest.Status, hold)
+			if err := r.patchStatus(ctx, &guest, status); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{RequeueAfter: rootDiskInUseRetry}, nil
+		}
 		// Self-heal a stale migration PodRef before creating the pod.
 		// If status.PodRef points at a <guest>-mig-<uid> pod from a prior
 		// live migration that no longer exists, clear it so the next
@@ -879,6 +902,10 @@ func (r *SwiftGuestReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 		// whether the guest ever acquired an IP, so "Running with no IP forever"
 		// stops being invisible on the CR (#527).
 		MapNetworkReadyCondition(&guest, &existingPod, status)
+		// swiftletd refused what is on the guest's PVC.
+		if why := rootDiskUnsupported(&existingPod); why != "" {
+			setRootDiskHold(status, &guest.Status, &pvcHold{reasonRootDiskUnsupported, why})
+		}
 		// A launcher scheduled but still waiting for its root disk to attach
 		// and mount says so on StorageReady (#909).
 		var rdErr error

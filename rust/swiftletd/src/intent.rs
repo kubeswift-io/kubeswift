@@ -526,6 +526,11 @@ pub struct RootDisk {
     /// field is informational only — swiftletd does not branch on it,
     /// and CH treats every `--disk path=` target as a raw stream.
     pub format: String,
+    /// The operator laid this disk out (`spec.rootPVCRef`): it is checked
+    /// before boot, and `path` is linked to the file found in the volume. See
+    /// existing_disk.rs.
+    #[serde(default)]
+    pub existing: bool,
 }
 
 /// A secondary data disk entry. Matches the controller-side

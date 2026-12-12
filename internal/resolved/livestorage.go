@@ -30,6 +30,11 @@ func LiveMigrationStorageError(guest *swiftv1alpha1.SwiftGuest, class *swiftv1al
 	if guest.Spec.KernelRef != nil {
 		return nil
 	}
+	// A guest's own PVC is checked on its real modes, with the other volumes
+	// (LiveMigrationVolumesError); the class says nothing about it.
+	if guest.RootPVC() != "" {
+		return nil
+	}
 	storage := MergeStorage(guest, class)
 	if storage.IsLiveMigrationCapable() {
 		return nil
@@ -42,8 +47,8 @@ func LiveMigrationStorageError(guest *swiftv1alpha1.SwiftGuest, class *swiftv1al
 }
 
 // LiveMigrationVolumesError applies the live-migration rule to every volume
-// the launcher pod mounts besides the root disk: data disks and virtio-fs
-// filesystems backed by a PVC. During a live migration the source and the
+// the launcher pod mounts besides a root disk KubeSwift made: the root disk of
+// a guest with rootPVCRef, data disks and virtio-fs filesystems backed by a PVC. During a live migration the source and the
 // destination launcher hold each volume at once, on two nodes, so a
 // ReadWriteOnce volume cannot attach on the destination (Multi-Attach) and the
 // migration could only fail later, after its Preparing budget.
@@ -64,6 +69,11 @@ func LiveMigrationStorageError(guest *swiftv1alpha1.SwiftGuest, class *swiftv1al
 func LiveMigrationVolumesError(ctx context.Context, c client.Reader, guest *swiftv1alpha1.SwiftGuest) (gate error, err error) {
 	check := func(what, pvcName string, needBlock bool) (error, error) {
 		return checkLivePVC(ctx, c, guest, what, pvcName, needBlock)
+	}
+	if name := guest.RootPVC(); name != "" {
+		if gate, err := check("root disk", name, true); gate != nil || err != nil {
+			return gate, err
+		}
 	}
 	if guest.Spec.DataDiskRef != nil {
 		if gate, err := check(`data disk "data"`, BlankDataDiskPVCName(guest.Name, "data"), true); gate != nil || err != nil {

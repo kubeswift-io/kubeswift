@@ -45,6 +45,12 @@ func TestLiveMigrationVolumesError(t *testing.T) {
 		blocked string // substring of the gate; "" = live-capable
 	}{
 		{"no extra volumes", func(*swiftv1alpha1.SwiftGuestSpec) {}, nil, ""},
+		{"rootPVCRef RWX Block", func(s *swiftv1alpha1.SwiftGuestSpec) { s.RootPVCRef = &corev1.LocalObjectReference{Name: "appliance"} },
+			[]client.Object{livePVC("appliance", corev1.ReadWriteMany, true)}, ""},
+		{"rootPVCRef RWO Block", func(s *swiftv1alpha1.SwiftGuestSpec) { s.RootPVCRef = &corev1.LocalObjectReference{Name: "appliance"} },
+			[]client.Object{livePVC("appliance", corev1.ReadWriteOnce, true)}, `root disk PVC "appliance"`},
+		{"rootPVCRef RWX Filesystem", func(s *swiftv1alpha1.SwiftGuestSpec) { s.RootPVCRef = &corev1.LocalObjectReference{Name: "appliance"} },
+			[]client.Object{livePVC("appliance", corev1.ReadWriteMany, false)}, "volumeMode Filesystem"},
 		{"blank RWO (the controller default)", func(s *swiftv1alpha1.SwiftGuestSpec) { s.DataDiskRefs = []swiftv1alpha1.DataDiskRef{blank("scratch")} },
 			[]client.Object{livePVC(BlankDataDiskPVCName("g", "scratch"), corev1.ReadWriteOnce, true)}, `data disk "scratch"`},
 		{"blank RWX Block", func(s *swiftv1alpha1.SwiftGuestSpec) { s.DataDiskRefs = []swiftv1alpha1.DataDiskRef{blank("scratch")} },

@@ -52,6 +52,17 @@ All notable changes to KubeSwift are documented here.
 
 ### Added
 
+- Boot a guest from a PVC you already have (#1047): `SwiftGuest.spec.rootPVCRef`,
+  a fourth boot source next to `imageRef`, `kernelRef` and `cloneFromSnapshot`.
+  The disk is used as it is (Block, or a raw `image.raw`/`disk.img` on a
+  Filesystem volume), nothing is copied, and KubeSwift never owns, changes or
+  deletes the PVC, so it outlives the guest. One guest at a time: a guest whose
+  PVC is in use waits with `StorageReady=False`, reason `RootDiskInUse`, naming
+  the holder. A disk that cannot boot (qcow2, empty, no partition table) fails the
+  guest with `RootDiskUnsupported`. Live migration needs the PVC itself to be
+  ReadWriteMany and Block. Refused in a SwiftGuestPool template, with a
+  `sharedBaseDisk` class, and for an in-place CSI restore. Guide:
+  `docs/storage/existing-pvc.md`.
 - Live migration can move a running guest to the controller's current
   launcher (#866): `SwiftMigration.spec.launcher: Keep | Upgrade` (default
   `Keep`, today's behaviour) and `swiftctl migrate --upgrade-launcher`. The

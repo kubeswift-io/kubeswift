@@ -126,3 +126,31 @@ func TestGuestRefusal(t *testing.T) {
 		t.Fatal("QEMU refused")
 	}
 }
+
+func TestRootDiskRefusal(t *testing.T) {
+	at := func(minute int) metav1.Time {
+		return metav1.NewTime(time.Date(2026, 12, 1, 0, minute, 0, 0, time.UTC))
+	}
+	guest := swiftv1alpha1.SwiftGuest{ObjectMeta: metav1.ObjectMeta{Name: "vm", CreationTimestamp: at(10)}}
+	guest.Spec.RootPVCRef = &corev1.LocalObjectReference{Name: "appliance"}
+	attachment := func(claim string, created metav1.Time) *swiftv1alpha1.SwiftVolumeAttachment {
+		return &swiftv1alpha1.SwiftVolumeAttachment{
+			ObjectMeta: metav1.ObjectMeta{Name: "a", CreationTimestamp: created},
+			Spec:       swiftv1alpha1.SwiftVolumeAttachmentSpec{PVCRef: corev1.LocalObjectReference{Name: claim}},
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		sva     *swiftv1alpha1.SwiftVolumeAttachment
+		refused bool
+	}{
+		{"being admitted", attachment("appliance", metav1.Time{}), true},
+		{"younger than the guest", attachment("appliance", at(11)), true},
+		{"older than the guest", attachment("appliance", at(9)), false},
+		{"another claim", attachment("data", at(11)), false},
+	} {
+		if got := RootDiskRefusal(tc.sva, []swiftv1alpha1.SwiftGuest{guest}); (got != "") != tc.refused {
+			t.Errorf("%s: refusal = %q", tc.name, got)
+		}
+	}
+}

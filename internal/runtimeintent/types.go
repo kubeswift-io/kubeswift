@@ -271,6 +271,11 @@ type SRIOVDeviceIntent struct {
 type RootDiskSpec struct {
 	Path   string `json:"path"`
 	Format string `json:"format"` // "raw" or "qcow2"
+	// Existing marks a disk the operator laid out (spec.rootPVCRef). swiftletd
+	// checks that it holds a bootable raw disk before it starts the VM. In
+	// Filesystem mode the volume is mounted at ExistingRootPath and swiftletd
+	// links Path to the disk file it finds there.
+	Existing bool `json:"existing,omitempty"`
 }
 
 // SandboxRootfsSpec marks a mode-3 sandbox boot and describes how the OCI rootfs

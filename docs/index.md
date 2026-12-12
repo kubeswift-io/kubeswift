@@ -40,6 +40,7 @@ KubeSwift runs Linux and Windows VMs on Kubernetes. [Cloud Hypervisor](https://w
 ### Storage
 
 - [Shared-base root disks](shared-base-disks.md) — guests of one image share a copy-on-write base on their node instead of each copying it; node-local, so no migration or CSI snapshots
+- [Boot from an existing PVC](storage/existing-pvc.md) — use a disk you already have as the root disk, without a copy; it outlives the guest
 - [Hot-plugged volumes](storage/volume-hotplug.md) — attach a Block PVC to a running guest, and detach it, without a restart
 - [Tenant CSI driver](storage/tenant-csi.md) — persistent volumes for a cluster running inside SwiftGuests, from the infrastructure cluster's storage
 

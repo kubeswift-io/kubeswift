@@ -30,6 +30,9 @@ const (
 	// ReasonKernelBootUnsupported: the snapshot's source boots from a kernel
 	// (spec.kernelRef); the restore launcher serves disk-boot guests only.
 	ReasonKernelBootUnsupported = "KernelBootUnsupported"
+	// ReasonRootPVCUnsupported: a memory restore to a new name of a guest with
+	// spec.rootPVCRef, which has no SwiftImage to build the new disk from.
+	ReasonRootPVCUnsupported = "RootPVCUnsupported"
 	// ReasonInPlaceUnsupported: an in-place csi-volume-snapshot restore of a
 	// guest whose disk it cannot swap (kernel boot, shared-base disk), or with
 	// resumeAfterRestore=false.

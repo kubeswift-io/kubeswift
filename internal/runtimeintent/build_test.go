@@ -14,6 +14,7 @@ type mockResolvedGuest struct {
 	format              string
 	rootVolumeMode      string // W9: "Filesystem" (default) or "Block"
 	sharedBaseDevice    string
+	rootDiskExisting    bool
 	cpu                 int
 	memory              int
 	lifecycle           string
@@ -40,6 +41,7 @@ func (m *mockResolvedGuest) HasNetwork() bool                { return m.hasNetwo
 func (m *mockResolvedGuest) GetDataDisks() []DataDiskSpec    { return m.dataDisks }
 func (m *mockResolvedGuest) GetRootDiskFormat() string       { return m.format }
 func (m *mockResolvedGuest) GetRootDiskVolumeMode() string   { return m.rootVolumeMode }
+func (m *mockResolvedGuest) GetRootDiskExisting() bool       { return m.rootDiskExisting }
 func (m *mockResolvedGuest) GetSharedBaseDevicePath() string { return m.sharedBaseDevice }
 func (m *mockResolvedGuest) GetCPU() int                     { return m.cpu }
 func (m *mockResolvedGuest) GetMemoryMiB() int               { return m.memory }

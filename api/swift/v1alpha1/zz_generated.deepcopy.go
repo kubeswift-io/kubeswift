@@ -828,6 +828,11 @@ func (in *SwiftGuestSpec) DeepCopyInto(out *SwiftGuestSpec) {
 		*out = new(v1.LocalObjectReference)
 		**out = **in
 	}
+	if in.RootPVCRef != nil {
+		in, out := &in.RootPVCRef, &out.RootPVCRef
+		*out = new(v1.LocalObjectReference)
+		**out = **in
+	}
 	if in.KernelRef != nil {
 		in, out := &in.KernelRef, &out.KernelRef
 		*out = new(v1.LocalObjectReference)

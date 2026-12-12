@@ -29,6 +29,7 @@ type SwiftGuestPool struct {
 }
 
 // SwiftGuestPoolSpec defines the desired state of a SwiftGuestPool.
+// +kubebuilder:validation:XValidation:rule="!has(self.template.spec.rootPVCRef)",message="rootPVCRef cannot be used in a SwiftGuestPool template: every replica would boot from the same disk"
 type SwiftGuestPoolSpec struct {
 	// Replicas is the desired number of SwiftGuest replicas.
 	// +kubebuilder:validation:Minimum=0
