@@ -178,6 +178,8 @@ type MigrateParams struct {
 	Mode          string // auto | live | offline; empty resolves to auto
 	AllowIPChange bool
 	Reason        string // free-text spec.reason; omitted when empty
+	// Launcher is spec.launcher (Keep | Upgrade); omitted when empty.
+	Launcher string
 
 	// Name vs GenerateName: set at most one. If both are empty, GenerateName
 	// defaults to "<guest>-migrate-".
@@ -219,6 +221,9 @@ func Migrate(ctx context.Context, dyn dynamic.Interface, p MigrateParams) (*unst
 	}
 	if p.Reason != "" {
 		spec["reason"] = p.Reason
+	}
+	if p.Launcher != "" {
+		spec["launcher"] = p.Launcher
 	}
 	// metav1.Duration marshals as a Go duration string (e.g. "10m0s"); the
 	// apiserver parses it back into the CRD's *metav1.Duration field.

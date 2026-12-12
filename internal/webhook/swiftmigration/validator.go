@@ -243,6 +243,20 @@ func validateShape(mig *migrationv1alpha1.SwiftMigration) error {
 		return fmt.Errorf("spec.mode=%q is not a recognised value (auto|live|offline)", mig.Spec.Mode)
 	}
 
+	// launcher (#866): Upgrade is a live-migration choice. An offline
+	// migration restarts the guest, which always starts the current
+	// launcher, so Upgrade there would promise something that is not a
+	// choice; refuse it rather than ignore it.
+	switch mig.Spec.Launcher {
+	case "", migrationv1alpha1.SwiftMigrationLauncherKeep:
+	case migrationv1alpha1.SwiftMigrationLauncherUpgrade:
+		if mig.Spec.Mode == migrationv1alpha1.SwiftMigrationModeOffline {
+			return fmt.Errorf("spec.launcher=Upgrade applies to live migrations; an offline migration always starts the current launcher (omit spec.launcher)")
+		}
+	default:
+		return fmt.Errorf("spec.launcher=%q is not a recognised value (Keep|Upgrade)", mig.Spec.Launcher)
+	}
+
 	// Phase 3a live-mode shape rule: guest name length cap.
 	// The destination
 	// pod is named `<guest>-mig-<short-uid>` (5 + 6 = 11 chars suffix);
@@ -739,6 +753,9 @@ func specsEqual(a, b *migrationv1alpha1.SwiftMigrationSpec) bool {
 		return false
 	}
 	if a.AllowIPChange != b.AllowIPChange {
+		return false
+	}
+	if a.Launcher != b.Launcher {
 		return false
 	}
 	return true

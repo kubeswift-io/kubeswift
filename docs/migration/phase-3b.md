@@ -141,8 +141,30 @@ annotation-only and not persisted to status.
   keeps it on that launcher. A guest moves to the new launcher only when its
   launcher pod is recreated (a stop and start, or an offline migration). Up
   to v0.20.0 a guest started before an upgrade could not be live-migrated
-  after it (`ImageTagMismatch`). Moving a running guest to a newer Cloud
-  Hypervisor by live migration is not supported.
+  after it (`ImageTagMismatch`). To move a running guest to the current
+  launcher, see "Upgrading a guest's launcher" below.
+- **Upgrading a guest's launcher** (`spec.launcher: Upgrade`, since
+  v0.32.0; `swiftctl migrate <guest> --to <node> --upgrade-launcher`). The
+  destination pod is still a copy of the verified source pod, but its
+  launcher containers (`launcher`, `network-init` and the other init
+  containers the controller builds from the launcher image) run the
+  controller's current launcher image. This carries a Cloud Hypervisor or
+  swiftletd update to a running guest without a restart. The controller
+  decides at Validating and records the move in `status.launcherUpgrade`;
+  `LauncherUpgraded` is recorded at completion. It refuses, with
+  `LauncherUpgradeUnsupported` and before any destination exists:
+  - a source launcher that does not report its Cloud Hypervisor version
+    (`kubeswift.io/guest-hypervisor-version`; launchers before v0.23.0);
+  - a source Cloud Hypervisor newer than the current launcher's (a chart
+    rollback: Cloud Hypervisor never receives from a later release);
+  - a source more than two Cloud Hypervisor releases older (Cloud Hypervisor
+    receives from its own release and the two before it).
+
+  The same Cloud Hypervisor version is allowed: that is a swiftletd-only
+  update. A refused upgrade does not fall back to `Keep`; create the
+  migration again without `launcher`, or restart the guest. `Upgrade`
+  with `mode: offline` is rejected at admission (an offline migration
+  always starts the current launcher).
 - **The source launcher pod must be unmodified.** A live migration refuses
   (`ImageTagMismatch`) to copy a source pod whose spec was changed after the
   controller created it, such as a patched container or init-container

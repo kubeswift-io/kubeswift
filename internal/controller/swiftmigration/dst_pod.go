@@ -196,6 +196,13 @@ func newDstPod(
 		return nil, fmt.Errorf("set controller reference on dst pod: %w", err)
 	}
 
+	// launcher: Upgrade (#866): run the recorded current launcher image in
+	// place of the source's, in the containers built from it. Everything
+	// else stays the verified copy.
+	if mig.Status.LauncherUpgrade != nil {
+		swapLauncherImages(pod, mig.Status.LauncherUpgrade)
+	}
+
 	// Override node pinning: dst goes to the migration's target node,
 	// NOT the src pod's node.
 	pod.Spec.NodeName = mig.Spec.Target.NodeName

@@ -182,6 +182,11 @@ func (r *SwiftMigrationReconciler) handlePreparingLive(
 		if res := sourcePodCopyable(&srcPod, &guest); res != nil {
 			return res
 		}
+		if up := mig.Status.LauncherUpgrade; up != nil {
+			if refusal := launcherUpgradeRefusal(&srcPod, up); refusal != "" {
+				return phaseFailure("launcher: Upgrade: "+refusal, migrationv1alpha1.FailureReasonLauncherUpgradeUnsupported)
+			}
+		}
 		// Hot-plugged volumes: the destination needs each one's device, from
 		// an attachment pod on the target node, before it receives the VM.
 		hotplugSet, hotplugWait, hotplugRefusal, hotplugErr := r.destinationHotplugSet(ctx, &guest, &srcPod, mig.Spec.Target.NodeName)

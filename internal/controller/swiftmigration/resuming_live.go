@@ -227,6 +227,11 @@ func (r *SwiftMigrationReconciler) handleResumingLive(
 		r.Recorder.Event(mig, corev1.EventTypeNormal, ReasonCompleted,
 			fmt.Sprintf("live migration completed: SwiftGuest %q running on dst pod %q (node %q)",
 				guest.Name, dstPodName, status.DestinationNode))
+		if up := status.LauncherUpgrade; up != nil {
+			r.Recorder.Event(mig, corev1.EventTypeNormal, ReasonLauncherUpgraded,
+				fmt.Sprintf("SwiftGuest %q moved from launcher %s (Cloud Hypervisor %s) to %s (Cloud Hypervisor %s)",
+					guest.Name, up.FromImage, up.FromHypervisorVersion, up.ToImage, up.ToHypervisorVersion))
+		}
 	}
 	return phaseAdvance()
 }
