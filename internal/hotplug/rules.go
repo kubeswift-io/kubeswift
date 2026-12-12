@@ -89,6 +89,24 @@ func SiblingRefusal(sva *swiftv1alpha1.SwiftVolumeAttachment, earlier []swiftv1a
 	return ""
 }
 
+// RootDiskRefusal checks the attachment against the namespace's guests: a claim
+// a guest boots from (spec.rootPVCRef) is that guest's disk and is never
+// attached to a VM. An attachment older than the guest keeps the claim, and the
+// guest waits for it.
+func RootDiskRefusal(sva *swiftv1alpha1.SwiftVolumeAttachment, guests []swiftv1alpha1.SwiftGuest) string {
+	for i := range guests {
+		g := &guests[i]
+		if g.RootPVC() != sva.Spec.PVCRef.Name || g.DeletionTimestamp != nil {
+			continue
+		}
+		created := sva.CreationTimestamp
+		if created.IsZero() || !created.Before(&g.CreationTimestamp) {
+			return fmt.Sprintf("PersistentVolumeClaim %s is the root disk of SwiftGuest %s (spec.rootPVCRef)", sva.Spec.PVCRef.Name, g.Name)
+		}
+	}
+	return ""
+}
+
 func accessModes(pvc *corev1.PersistentVolumeClaim) []corev1.PersistentVolumeAccessMode {
 	if len(pvc.Status.AccessModes) > 0 {
 		return pvc.Status.AccessModes

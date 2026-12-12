@@ -69,11 +69,11 @@ func dhcpTimeoutMessage(guest *swiftv1alpha1.SwiftGuest, raw string) string {
 		msg += " after " + strconv.FormatInt(report.AfterSeconds, 10) + "s"
 	}
 	msg += "; the guest booted but never requested one"
-	if guest.Spec.ImageRef != nil && guest.Spec.SeedProfileRef == nil {
+	if (guest.Spec.ImageRef != nil || guest.Spec.RootPVCRef != nil) && guest.Spec.SeedProfileRef == nil {
 		msg += ". This guest is disk-boot with no seedProfileRef, so it gets no " +
 			"NoCloud seed: cloud-init finds no datasource, never writes netplan, " +
 			"and the interface is never configured. Set spec.seedProfileRef, or " +
-			"use an image that configures its own networking"
+			"use a disk that configures its own networking"
 	}
 	return msg
 }

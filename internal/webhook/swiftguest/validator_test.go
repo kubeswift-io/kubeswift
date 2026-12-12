@@ -459,3 +459,41 @@ func TestValidateInterfaces_MACInjection(t *testing.T) {
 		}
 	}
 }
+
+func TestValidate_RootPVCRef(t *testing.T) {
+	rootPVC := func(mut func(*swiftv1alpha1.SwiftGuest)) *swiftv1alpha1.SwiftGuest {
+		return guest(func(g *swiftv1alpha1.SwiftGuest) {
+			g.Spec.ImageRef = nil
+			g.Spec.RootPVCRef = &corev1.LocalObjectReference{Name: "appliance"}
+			if mut != nil {
+				mut(g)
+			}
+		})
+	}
+	ok := map[string]func(*swiftv1alpha1.SwiftGuest){
+		"alone":   nil,
+		"windows": func(g *swiftv1alpha1.SwiftGuest) { g.Spec.OSType = swiftv1alpha1.OSTypeWindows },
+		"gpu":     func(g *swiftv1alpha1.SwiftGuest) { g.Spec.GPUProfileRef = &corev1.LocalObjectReference{Name: "p"} },
+	}
+	for name, mut := range ok {
+		if err := validateSwiftGuest(rootPVC(mut), testAllowAllHostPaths); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	errContains(t, validateSwiftGuest(rootPVC(func(g *swiftv1alpha1.SwiftGuest) {
+		g.Spec.ImageRef = &corev1.LocalObjectReference{Name: "img"}
+	}), testAllowAllHostPaths), "exactly one of")
+	errContains(t, validateSwiftGuest(rootPVC(func(g *swiftv1alpha1.SwiftGuest) {
+		g.Spec.RootPVCRef.Name = ""
+	}), testAllowAllHostPaths), "spec.rootPVCRef.name is required")
+	errContains(t, validateSwiftGuest(rootPVC(func(g *swiftv1alpha1.SwiftGuest) {
+		g.Spec.DataDiskRefs = []swiftv1alpha1.DataDiskRef{{Name: "d", AttachAsDisk: true, PVCRef: &corev1.LocalObjectReference{Name: "appliance"}}}
+	}), testAllowAllHostPaths), `also the guest's data disk "d"`)
+
+	v := &Validator{}
+	other := rootPVC(func(g *swiftv1alpha1.SwiftGuest) { g.Spec.RootPVCRef.Name = "other" })
+	_, err := v.ValidateUpdate(t.Context(), rootPVC(nil), other)
+	errContains(t, err, "immutable")
+	_, err = v.ValidateUpdate(t.Context(), guest(nil), other)
+	errContains(t, err, "immutable")
+}

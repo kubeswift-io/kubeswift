@@ -91,14 +91,33 @@ const (
 	SwiftGuestPhaseFailed     SwiftGuestPhase = "Failed"
 )
 
-// SwiftGuestSpec defines the desired state of SwiftGuest.
+// SwiftGuestSpec defines the desired state of SwiftGuest. Exactly one boot
+// source is set: imageRef, rootPVCRef, kernelRef or cloneFromSnapshot.
+// +kubebuilder:validation:XValidation:rule="has(self.rootPVCRef) == has(oldSelf.rootPVCRef) && (!has(self.rootPVCRef) || self.rootPVCRef == oldSelf.rootPVCRef)",message="rootPVCRef is immutable; recreate the guest to boot another disk (the PVC is kept)"
 type SwiftGuestSpec struct {
-	// ImageRef references the SwiftImage to boot from (disk boot).
-	// Mutually exclusive with kernelRef.
+	// ImageRef references the SwiftImage to boot from (disk boot). The guest
+	// gets its own copy of the image, deleted with the guest.
+	// Mutually exclusive with rootPVCRef, kernelRef and cloneFromSnapshot.
 	// +optional
 	ImageRef *corev1.LocalObjectReference `json:"imageRef,omitempty"`
+	// RootPVCRef names a PersistentVolumeClaim in the guest's namespace that
+	// already holds a bootable raw disk. The guest boots from it directly,
+	// without a copy, and KubeSwift never owns, changes or deletes the PVC:
+	// it outlives the guest, and another guest can boot from it later. One
+	// guest at a time; a guest whose PVC is in use waits (StorageReady=False,
+	// reason RootDiskInUse).
+	//
+	// volumeMode Block: the device is the disk. volumeMode Filesystem: the
+	// disk is the file image.raw (or disk.img) in the volume's root. The disk
+	// is used as it is, so the class's rootDisk.size and storage settings do
+	// not apply. A Windows disk needs spec.osType: windows.
+	//
+	// Immutable. Mutually exclusive with imageRef, kernelRef and
+	// cloneFromSnapshot.
+	// +optional
+	RootPVCRef *corev1.LocalObjectReference `json:"rootPVCRef,omitempty"`
 	// KernelRef references the SwiftKernel to boot from (kernel boot).
-	// Mutually exclusive with imageRef and gpuProfileRef.
+	// Mutually exclusive with imageRef, rootPVCRef and gpuProfileRef.
 	// +optional
 	KernelRef     *corev1.LocalObjectReference `json:"kernelRef,omitempty"`
 	KernelCmdline string                       `json:"kernelCmdline,omitempty"`
@@ -409,6 +428,14 @@ func (g *SwiftGuest) HasSRIOVInterface() bool {
 // SR-IOV NIC (which the path cannot reattach on the target).
 func (g *SwiftGuest) OfflineGPUMigratable() bool {
 	return g.Spec.GPUProfileRef != nil && !g.HasSRIOVInterface()
+}
+
+// RootPVC returns the PVC spec.rootPVCRef names, or "".
+func (g *SwiftGuest) RootPVC() string {
+	if g.Spec.RootPVCRef == nil {
+		return ""
+	}
+	return g.Spec.RootPVCRef.Name
 }
 
 // UsesCloneFromSnapshot reports whether this guest boots as a clone of a

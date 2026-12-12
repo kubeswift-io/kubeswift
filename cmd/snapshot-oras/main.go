@@ -247,7 +247,7 @@ func run(a runArgs) error {
 		if a.immutableTag {
 			opts = append(opts, oci.WithImmutableTag())
 		}
-		_, r, err := oci.ChunkAndPush(ctx, a.file, repo, a.tag, int64(a.chunkSizeMiB)*1024*1024, format, a.osType, opts...)
+		_, r, err := oci.ChunkAndPush(ctx, diskFile(a.file), repo, a.tag, int64(a.chunkSizeMiB)*1024*1024, format, a.osType, opts...)
 		if err != nil {
 			return err
 		}
@@ -379,4 +379,21 @@ func (a runArgs) verified(ctx context.Context, repo *remote.Repository, pullRef 
 		return "", err
 	}
 	return vdesc.Digest.String(), nil
+}
+
+// diskFile returns the disk to read for file. A guest's own volume
+// (spec.rootPVCRef) may name its disk disk.img instead of image.raw; that name
+// counts only when image.raw is absent, as in swiftletd.
+func diskFile(file string) string {
+	if filepath.Base(file) != "image.raw" {
+		return file
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		return file
+	}
+	alt := filepath.Join(filepath.Dir(file), "disk.img")
+	if _, err := os.Stat(alt); err != nil {
+		return file
+	}
+	return alt
 }

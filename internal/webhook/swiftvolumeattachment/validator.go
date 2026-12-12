@@ -93,6 +93,13 @@ func (v *Validator) ValidateCreate(ctx context.Context, obj runtime.Object) (adm
 	if m := hotplug.SiblingRefusal(sva, earlier, pvc); m != "" {
 		return nil, fmt.Errorf("%s", m)
 	}
+	var guests swiftv1alpha1.SwiftGuestList
+	if err := v.Client.List(ctx, &guests, client.InNamespace(sva.Namespace)); err != nil {
+		return nil, fmt.Errorf("list SwiftGuests: %w", err)
+	}
+	if m := hotplug.RootDiskRefusal(sva, guests.Items); m != "" {
+		return nil, fmt.Errorf("%s", m)
+	}
 	return warnings, nil
 }
 

@@ -65,7 +65,7 @@ var (
 		[]string{"node", "hypervisor"}, nil)
 	guestsByBootSourceDesc = prometheus.NewDesc(
 		"kubeswift_guests_by_boot_source",
-		"SwiftGuests by boot source (image|kernel|clone)",
+		"SwiftGuests by boot source (image|pvc|kernel|clone)",
 		[]string{"source"}, nil)
 	// Deprecated alias of sum(kubeswift_guests{phase="Running"}) by namespace.
 	// Pre-O2 this was an event-accumulated gauge that drifted across
@@ -372,6 +372,8 @@ func (c *StateCollector) collectGuests(ctx context.Context, ch chan<- prometheus
 		switch {
 		case g.UsesCloneFromSnapshot():
 			bySource["clone"]++
+		case g.Spec.RootPVCRef != nil:
+			bySource["pvc"]++
 		case g.Spec.KernelRef != nil:
 			bySource["kernel"]++
 		case g.Spec.ImageRef != nil:

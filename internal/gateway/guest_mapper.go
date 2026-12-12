@@ -61,6 +61,8 @@ func bootSource(g *swiftv1alpha1.SwiftGuest) string {
 	switch {
 	case g.Spec.ImageRef != nil && g.Spec.ImageRef.Name != "":
 		return "image/" + g.Spec.ImageRef.Name
+	case g.RootPVC() != "":
+		return "pvc/" + g.RootPVC()
 	case g.Spec.KernelRef != nil && g.Spec.KernelRef.Name != "":
 		return "kernel/" + g.Spec.KernelRef.Name
 	case g.Spec.CloneFromSnapshot != nil && g.Spec.CloneFromSnapshot.SnapshotRef.Name != "":

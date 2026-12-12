@@ -1,0 +1,45 @@
+# Import a disk into a PVC you own (docs/storage/existing-pvc.md). The Job
+# downloads a disk image, converts it to raw and writes it to the PVC. When it is
+# complete, apply existing-pvc-guest.yaml.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: appliance-disk
+spec:
+  accessModes: [ReadWriteOnce]   # ReadWriteOncePod where the CSI driver has it
+  volumeMode: Block
+  # storageClassName: your-class
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: appliance-import
+spec:
+  backoffLimit: 2
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: import
+          image: docker.io/library/ubuntu:24.04
+          command: ["/bin/bash", "-ec"]
+          args:
+            - |
+              apt-get update -qq
+              apt-get install -yqq --no-install-recommends ca-certificates curl qemu-utils
+              curl -fsSL -o /tmp/disk.img "$URL"
+              qemu-img convert -O raw /tmp/disk.img /dev/disk
+              sync
+          env:
+            - name: URL
+              value: https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
+          volumeDevices:
+            - name: disk
+              devicePath: /dev/disk
+      volumes:
+        - name: disk
+          persistentVolumeClaim:
+            claimName: appliance-disk

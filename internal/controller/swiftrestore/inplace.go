@@ -88,6 +88,10 @@ func (r *SwiftRestoreReconciler) handlePendingCSIInPlace(
 	if guest.Spec.KernelRef != nil {
 		return fail(ReasonInPlaceUnsupported, "SwiftGuest "+guest.Name+" boots from a kernel and has no root-disk PVC to restore")
 	}
+	if pvc := guest.RootPVC(); pvc != "" {
+		return fail(ReasonInPlaceUnsupported, "SwiftGuest "+guest.Name+" boots from PVC "+pvc+
+			" (spec.rootPVCRef), which KubeSwift does not replace; restore to a new guest name instead")
+	}
 	if guest.Status.SharedBaseDisk != nil {
 		return fail(ReasonInPlaceUnsupported, "SwiftGuest "+guest.Name+" has a shared-base root disk, which is built on its node, not held in a PVC")
 	}

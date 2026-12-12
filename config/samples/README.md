@@ -64,7 +64,7 @@ you time.
 | Directory | Description |
 |-----------|-------------|
 | [datadisk/](datadisk/) | Secondary data disks: blank/sized, image-backed, attached PVC |
-| [storage/](storage/) | Access-mode selection: RWO+Filesystem, RWX+Block (migratable) |
+| [storage/](storage/) | Access-mode selection: RWO+Filesystem, RWX+Block (migratable); booting from an existing PVC |
 
 ### Networking
 

@@ -246,6 +246,7 @@ RunPolicy:   Running
 
 Spec:
   Image:       ubuntu-noble
+  RootPVC:     (none)
   Kernel:      (none)
   GuestClass:  default
   SeedProfile: ssh

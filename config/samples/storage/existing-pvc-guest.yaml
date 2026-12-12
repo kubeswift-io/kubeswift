@@ -1,0 +1,35 @@
+# Boot from the PVC existing-pvc-import.yaml filled (docs/storage/existing-pvc.md).
+# Deleting the guest keeps the PVC.
+apiVersion: swift.kubeswift.io/v1alpha1
+kind: SwiftGuestClass
+metadata:
+  name: appliance
+spec:
+  cpu: 2
+  memory: 2Gi
+  rootDisk:
+    size: 10Gi   # required by the class; not used with rootPVCRef
+    format: raw
+---
+apiVersion: seed.kubeswift.io/v1alpha1
+kind: SwiftSeedProfile
+metadata:
+  name: appliance
+spec:
+  datasource: NoCloud
+  userData: |
+    #cloud-config
+    ssh_authorized_keys:
+      - ssh-ed25519 AAAA... you@example.com
+---
+apiVersion: swift.kubeswift.io/v1alpha1
+kind: SwiftGuest
+metadata:
+  name: appliance
+spec:
+  rootPVCRef:
+    name: appliance-disk
+  guestClassRef:
+    name: appliance
+  seedProfileRef:         # leave out when the disk does not run cloud-init
+    name: appliance

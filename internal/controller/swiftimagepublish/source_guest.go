@@ -38,6 +38,9 @@ func guestOSType(ctx context.Context, c client.Reader, pub *imagev1alpha1.SwiftI
 			return img.Spec.OSType, nil
 		}
 	}
+	if guest != nil && guest.Spec.OSType != "" {
+		return imagev1alpha1.OSType(guest.Spec.OSType), nil
+	}
 	return imagev1alpha1.OSTypeLinux, nil
 }
 
@@ -108,6 +111,15 @@ func (r *Reconciler) resolveGuestSource(ctx context.Context, pub *imagev1alpha1.
 	claim, _, err := rootdisk.Claim(ctx, reader, &live)
 	if err != nil {
 		return sourceResult{}, err
+	}
+	// Another guest may boot from the same PVC (spec.rootPVCRef); once this one
+	// is held, a new one waits for the publish.
+	if live.RootPVC() != "" {
+		if pod, err := rootdisk.PodUsing(ctx, reader, pub.Namespace, claim); err != nil {
+			return sourceResult{}, err
+		} else if pod != "" {
+			return sourceResult{wait: &condition{ReasonGuestNotStopped, "PVC " + claim + " is in use by pod " + pod}}, nil
+		}
 	}
 	var pvc corev1.PersistentVolumeClaim
 	if err := reader.Get(ctx, client.ObjectKey{Namespace: pub.Namespace, Name: claim}, &pvc); err != nil {

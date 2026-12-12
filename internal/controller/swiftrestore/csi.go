@@ -145,6 +145,11 @@ func (r *SwiftRestoreReconciler) ensureTargetGuest(
 		},
 		Spec: source.Spec,
 	}
+	if source.Spec.RootPVCRef != nil {
+		// The source boots from its operator's PVC; the copy boots from the PVC
+		// this restore made, the same way.
+		target.Spec.RootPVCRef = &corev1.LocalObjectReference{Name: rootPVCName(target.Name)}
+	}
 	if !restore.Spec.ResumeAfterRestore {
 		target.Spec.RunPolicy = swiftv1alpha1.RunPolicyStopped
 	}

@@ -67,12 +67,14 @@ func runDescribe(cmd *cobra.Command, args []string) error {
 	if guest.Spec.ImageRef != nil && guest.Spec.ImageRef.Name != "" {
 		imageRef = guest.Spec.ImageRef.Name
 	}
+	rootPVC := orDefault(guest.RootPVC(), "(none)")
 	kernelRef := "(none)"
 	if guest.Spec.KernelRef != nil && guest.Spec.KernelRef.Name != "" {
 		kernelRef = guest.Spec.KernelRef.Name
 	}
 	fmt.Fprintf(out, "\nSpec:\n")
 	fmt.Fprintf(out, "  Image:       %s\n", imageRef)
+	fmt.Fprintf(out, "  RootPVC:     %s\n", rootPVC)
 	fmt.Fprintf(out, "  Kernel:      %s\n", kernelRef)
 	fmt.Fprintf(out, "  GuestClass:  %s\n", guest.Spec.GuestClassRef.Name)
 	fmt.Fprintf(out, "  SeedProfile: %s\n", seedProfile)
