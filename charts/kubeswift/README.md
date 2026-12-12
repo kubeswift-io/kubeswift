@@ -118,6 +118,7 @@ each to the per-snapshot upload/download Job.
 |---|---|---|
 | `migrationStunnel.image.registry` / `.tag` | mTLS sidecar image (injected when `migration.mtls.enabled`) | `ghcr.io/kubeswift-io/kubeswift` / `latest` |
 | `migration.mtls.enabled` | Provision a per-namespace cert-manager PKI and run the controller with `--migration-mtls-enabled` (per-node leaf certs). Requires cert-manager | `false` |
+| `migration.drain.launcher` | What a node drain's live migrations do with a guest's launcher (swiftletd and Cloud Hypervisor). `Keep`: the guest stays on the one it runs. `UpgradeIfCompatible`: it moves to the current one, or keeps its own when Cloud Hypervisor cannot carry it across | `Keep` |
 
 ### GPU
 

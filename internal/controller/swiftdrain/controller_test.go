@@ -447,3 +447,45 @@ func TestReconcile_PrefersPeerThatFitsNow(t *testing.T) {
 		t.Fatalf("want one migration to worker-3 (fits now); got %+v", migs)
 	}
 }
+
+func TestParseLauncher(t *testing.T) {
+	for in, want := range map[string]migrationv1alpha1.SwiftMigrationLauncher{
+		"": "", "Keep": "", "UpgradeIfCompatible": migrationv1alpha1.SwiftMigrationLauncherUpgradeIfCompatible,
+	} {
+		if got, err := ParseLauncher(in); err != nil || got != want {
+			t.Errorf("ParseLauncher(%q) = %q, %v", in, got, err)
+		}
+	}
+	// Upgrade would stall the drain on the first guest that cannot move.
+	for _, in := range []string{"Upgrade", "keep"} {
+		if _, err := ParseLauncher(in); err == nil {
+			t.Errorf("ParseLauncher(%q) accepted", in)
+		}
+	}
+}
+
+func TestReconcile_DrainLauncher(t *testing.T) {
+	for _, l := range []migrationv1alpha1.SwiftMigrationLauncher{"", migrationv1alpha1.SwiftMigrationLauncherUpgradeIfCompatible} {
+		r, c := newR(guest("g", drain("worker-2"), statusNode("worker-2")), node("worker-2"), node("worker-1"), smallClass())
+		r.Launcher = l
+		reconcileGuest(t, r, "g")
+		if migs := listMigs(t, c); len(migs) != 1 || migs[0].Spec.Launcher != l {
+			t.Errorf("launcher %q: migrations = %+v", l, migs)
+		}
+	}
+}
+
+func TestReconcile_SkipsTaintedTarget(t *testing.T) {
+	taint := func(e corev1.TaintEffect) func(*corev1.Node) {
+		return func(n *corev1.Node) { n.Spec.Taints = []corev1.Taint{{Key: "k", Effect: e}} }
+	}
+	for e, want := range map[corev1.TaintEffect]int{
+		corev1.TaintEffectNoSchedule: 0, corev1.TaintEffectNoExecute: 0, corev1.TaintEffectPreferNoSchedule: 1,
+	} {
+		r, c := newR(guest("g", drain("worker-2"), statusNode("worker-2")), node("worker-2"), node("cp", taint(e)), smallClass())
+		reconcileGuest(t, r, "g")
+		if migs := listMigs(t, c); len(migs) != want {
+			t.Errorf("taint %s: %d migrations, want %d", e, len(migs), want)
+		}
+	}
+}

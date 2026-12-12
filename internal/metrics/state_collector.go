@@ -7,6 +7,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	corev1 "k8s.io/api/core/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
@@ -63,6 +65,10 @@ var (
 		"kubeswift_guests_by_node",
 		"Scheduled SwiftGuests by node and hypervisor",
 		[]string{"node", "hypervisor"}, nil)
+	guestsLauncherOutdatedDesc = prometheus.NewDesc(
+		"kubeswift_guests_launcher_outdated",
+		"Running SwiftGuests whose launcher image is not the controller's current one, by the way to move them: live (a live migration with launcher: Upgrade) or restart. The LauncherUpToDate condition names them",
+		[]string{"namespace", "upgrade"}, nil)
 	guestsByBootSourceDesc = prometheus.NewDesc(
 		"kubeswift_guests_by_boot_source",
 		"SwiftGuests by boot source (image|pvc|kernel|clone)",
@@ -192,6 +198,7 @@ func (c *StateCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- guestsDesc
 	ch <- guestsByNodeDesc
 	ch <- guestsByBootSourceDesc
+	ch <- guestsLauncherOutdatedDesc
 	ch <- guestRunningDesc
 	ch <- poolReplicasDesc
 	ch <- imagesDesc
@@ -353,6 +360,7 @@ func (c *StateCollector) collectGuests(ctx context.Context, ch chan<- prometheus
 	// 0 instead of an absent series.
 	byNSPhase := map[string]map[swiftv1alpha1.SwiftGuestPhase]int{}
 	byNode := map[[2]string]int{}
+	outdated := map[string]map[string]int{}
 	bySource := map[string]int{"image": 0, "kernel": 0, "clone": 0}
 	for i := range list.Items {
 		g := &list.Items[i]
@@ -360,6 +368,17 @@ func (c *StateCollector) collectGuests(ctx context.Context, ch chan<- prometheus
 			byNSPhase[g.Namespace] = map[swiftv1alpha1.SwiftGuestPhase]int{}
 		}
 		byNSPhase[g.Namespace][g.Status.Phase]++
+
+		if outdated[g.Namespace] == nil {
+			outdated[g.Namespace] = map[string]int{}
+		}
+		if cond := apimeta.FindStatusCondition(g.Status.Conditions, swiftv1alpha1.ConditionLauncherUpToDate); cond != nil && cond.Status == metav1.ConditionFalse {
+			how := "live"
+			if cond.Reason == swiftv1alpha1.LauncherReasonRestartRequired {
+				how = "restart"
+			}
+			outdated[g.Namespace][how]++
+		}
 
 		if g.Status.NodeName != "" {
 			hv := "unknown"
@@ -385,6 +404,10 @@ func (c *StateCollector) collectGuests(ctx context.Context, ch chan<- prometheus
 			gauge(ch, guestsDesc, float64(phases[p]), ns, string(p))
 		}
 		gauge(ch, guestRunningDesc, float64(phases[swiftv1alpha1.SwiftGuestPhaseRunning]), ns)
+	}
+	for ns, n := range outdated {
+		gauge(ch, guestsLauncherOutdatedDesc, float64(n["live"]), ns, "live")
+		gauge(ch, guestsLauncherOutdatedDesc, float64(n["restart"]), ns, "restart")
 	}
 	for k, n := range byNode {
 		gauge(ch, guestsByNodeDesc, float64(n), k[0], k[1])

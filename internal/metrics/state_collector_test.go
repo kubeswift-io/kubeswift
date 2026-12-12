@@ -275,3 +275,28 @@ kubeswift_guest_memory_bytes{guest="clone-1",kind="shmem",namespace="team-a"} 0
 		t.Error(err)
 	}
 }
+
+func TestStateCollector_LauncherOutdated(t *testing.T) {
+	with := func(ns, name string, st metav1.ConditionStatus, reason string) *swiftv1alpha1.SwiftGuest {
+		g := guest(ns, name, swiftv1alpha1.SwiftGuestPhaseRunning, "worker-1", "")
+		g.Status.Conditions = []metav1.Condition{{Type: swiftv1alpha1.ConditionLauncherUpToDate, Status: st, Reason: reason}}
+		return g
+	}
+	c := NewStateCollector(newStateReader(t,
+		with("a", "g1", metav1.ConditionFalse, swiftv1alpha1.LauncherReasonOutdated),
+		with("a", "g2", metav1.ConditionFalse, swiftv1alpha1.LauncherReasonRestartRequired),
+		with("a", "g3", metav1.ConditionTrue, swiftv1alpha1.LauncherReasonCurrent),
+		guest("b", "g4", swiftv1alpha1.SwiftGuestPhaseStopped, "", ""),
+	))
+	expected := `
+# HELP kubeswift_guests_launcher_outdated Running SwiftGuests whose launcher image is not the controller's current one, by the way to move them: live (a live migration with launcher: Upgrade) or restart. The LauncherUpToDate condition names them
+# TYPE kubeswift_guests_launcher_outdated gauge
+kubeswift_guests_launcher_outdated{namespace="a",upgrade="live"} 1
+kubeswift_guests_launcher_outdated{namespace="a",upgrade="restart"} 1
+kubeswift_guests_launcher_outdated{namespace="b",upgrade="live"} 0
+kubeswift_guests_launcher_outdated{namespace="b",upgrade="restart"} 0
+`
+	if err := testutil.CollectAndCompare(c, strings.NewReader(expected), "kubeswift_guests_launcher_outdated"); err != nil {
+		t.Error(err)
+	}
+}

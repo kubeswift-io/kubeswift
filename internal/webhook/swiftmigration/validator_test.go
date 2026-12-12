@@ -1519,3 +1519,27 @@ func TestGateLiveModeStorage_DataDisks(t *testing.T) {
 		})
 	}
 }
+
+// Both launcher upgrades are live-migration choices: an offline migration
+// always starts the current launcher.
+func TestValidateShape_Launcher(t *testing.T) {
+	live, auto, offline := migrationv1alpha1.SwiftMigrationModeLive, migrationv1alpha1.SwiftMigrationModeAuto, migrationv1alpha1.SwiftMigrationModeOffline
+	for _, c := range []struct {
+		launcher migrationv1alpha1.SwiftMigrationLauncher
+		mode     migrationv1alpha1.SwiftMigrationMode
+		ok       bool
+	}{
+		{"", offline, true}, {migrationv1alpha1.SwiftMigrationLauncherKeep, offline, true},
+		{migrationv1alpha1.SwiftMigrationLauncherUpgrade, live, true},
+		{migrationv1alpha1.SwiftMigrationLauncherUpgrade, offline, false},
+		{migrationv1alpha1.SwiftMigrationLauncherUpgradeIfCompatible, auto, true},
+		{migrationv1alpha1.SwiftMigrationLauncherUpgradeIfCompatible, offline, false},
+		{"Latest", live, false},
+	} {
+		mig := newSwiftMigration("m", "default")
+		mig.Spec.Launcher, mig.Spec.Mode = c.launcher, c.mode
+		if err := validateShape(mig); (err == nil) != c.ok {
+			t.Errorf("launcher %q mode %q: err = %v, want ok=%v", c.launcher, c.mode, err, c.ok)
+		}
+	}
+}

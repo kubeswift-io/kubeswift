@@ -79,6 +79,23 @@ const ConditionEgressReady = "EgressReady"
 // DHCP lease; the message carries the likely cause.
 const ConditionNetworkReady = "NetworkReady"
 
+// ConditionLauncherUpToDate reports whether a running guest's launcher pod
+// runs the controller's current launcher image (swiftletd and the
+// hypervisor). A KubeSwift upgrade does not restart running guests, so they
+// stay on the launcher they started with: False, with reason
+// LauncherReasonOutdated when a live migration can move the guest to the
+// current launcher (spec.launcher: Upgrade on a SwiftMigration), or
+// LauncherReasonRestartRequired when only a restart can. Absent while the
+// guest has no running launcher.
+const ConditionLauncherUpToDate = "LauncherUpToDate"
+
+// Reasons of ConditionLauncherUpToDate.
+const (
+	LauncherReasonCurrent         = "Current"
+	LauncherReasonOutdated        = "Outdated"
+	LauncherReasonRestartRequired = "RestartRequired"
+)
+
 // SwiftGuestPhase is the phase of a SwiftGuest.
 // +kubebuilder:validation:Enum=Pending;Scheduling;Running;Stopped;Failed
 type SwiftGuestPhase string

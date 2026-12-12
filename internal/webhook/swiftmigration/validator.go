@@ -249,12 +249,12 @@ func validateShape(mig *migrationv1alpha1.SwiftMigration) error {
 	// choice; refuse it rather than ignore it.
 	switch mig.Spec.Launcher {
 	case "", migrationv1alpha1.SwiftMigrationLauncherKeep:
-	case migrationv1alpha1.SwiftMigrationLauncherUpgrade:
+	case migrationv1alpha1.SwiftMigrationLauncherUpgrade, migrationv1alpha1.SwiftMigrationLauncherUpgradeIfCompatible:
 		if mig.Spec.Mode == migrationv1alpha1.SwiftMigrationModeOffline {
-			return fmt.Errorf("spec.launcher=Upgrade applies to live migrations; an offline migration always starts the current launcher (omit spec.launcher)")
+			return fmt.Errorf("spec.launcher=%s applies to live migrations; an offline migration always starts the current launcher (omit spec.launcher)", mig.Spec.Launcher)
 		}
 	default:
-		return fmt.Errorf("spec.launcher=%q is not a recognised value (Keep|Upgrade)", mig.Spec.Launcher)
+		return fmt.Errorf("spec.launcher=%q is not a recognised value (Keep|Upgrade|UpgradeIfCompatible)", mig.Spec.Launcher)
 	}
 
 	// Phase 3a live-mode shape rule: guest name length cap.

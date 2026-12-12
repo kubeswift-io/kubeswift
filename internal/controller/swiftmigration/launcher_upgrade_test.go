@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	migrationv1alpha1 "github.com/kubeswift-io/kubeswift/api/migration/v1alpha1"
@@ -161,5 +162,60 @@ func TestLiveMigration_LauncherUpgrade(t *testing.T) {
 				t.Errorf("status.launcherUpgrade = %+v", up)
 			}
 		})
+	}
+}
+
+// UpgradeIfCompatible moves the guest when Upgrade would, and otherwise
+// migrates it on its own launcher and says so.
+func TestLiveMigration_LauncherUpgradeIfCompatible(t *testing.T) {
+	for _, c := range []struct {
+		name, ch, current string
+		wantImage         string
+		upgraded, kept    bool
+	}{
+		{"compatible", clonecommon.CloudHypervisorVersion, newLauncher, newLauncher, true, false},
+		{"version unknown", "", newLauncher, oldLauncher, false, true},
+		{"downgrade", "v99.0", newLauncher, oldLauncher, false, true},
+		{"already current", clonecommon.CloudHypervisorVersion, oldLauncher, oldLauncher, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv(swiftguest.LauncherImageEnv, c.current)
+			objs := explicitObjs("guest", oldLauncher)
+			src := objs[len(objs)-1].(*corev1.Pod)
+			if c.ch != "" {
+				src.Annotations = map[string]string{swiftguest.PodAnnotationGuestHypervisorVersion: c.ch}
+			}
+			mig := liveMigration()
+			mig.Spec.Launcher = migrationv1alpha1.SwiftMigrationLauncherUpgradeIfCompatible
+			dst, res := migrateToPreparing(t, objs, mig, validateLive)
+			if res != nil {
+				t.Fatalf("migration stopped: reason=%s msg=%q err=%v", res.FailureReason, res.FailureMsg, res.Err)
+			}
+			assertDstImages(t, dst, c.wantImage)
+			if got := mig.Status.LauncherUpgrade != nil; got != c.upgraded {
+				t.Errorf("status.launcherUpgrade = %+v", mig.Status.LauncherUpgrade)
+			}
+			cond := apimeta.FindStatusCondition(mig.Status.Conditions, migrationv1alpha1.SwiftMigrationConditionLauncherUpgrade)
+			if got := cond != nil && cond.Reason == ReasonLauncherKept; got != c.kept {
+				t.Errorf("LauncherUpgrade condition = %+v, want kept=%v", cond, c.kept)
+			}
+		})
+	}
+}
+
+// A choice made on an earlier pass stands when the controller's launcher has
+// changed since.
+func TestPlanLauncher_DecidedOnce(t *testing.T) {
+	t.Setenv(swiftguest.LauncherImageEnv, newLauncher)
+	mig := liveMigration()
+	mig.Spec.Launcher = migrationv1alpha1.SwiftMigrationLauncherUpgradeIfCompatible
+	r := &SwiftMigrationReconciler{}
+	src := upgradeSrcPod("")
+	if res := r.planLauncher(mig, &mig.Status, src); res != nil {
+		t.Fatalf("%+v", res)
+	}
+	src.Annotations[swiftguest.PodAnnotationGuestHypervisorVersion] = clonecommon.CloudHypervisorVersion
+	if res := r.planLauncher(mig, &mig.Status, src); res != nil || mig.Status.LauncherUpgrade != nil {
+		t.Fatalf("a kept launcher was reconsidered: %+v", mig.Status.LauncherUpgrade)
 	}
 }

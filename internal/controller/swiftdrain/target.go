@@ -15,8 +15,9 @@ import (
 	"github.com/kubeswift-io/kubeswift/internal/controller/swiftmigration"
 )
 
-// selectTarget picks the destination node to evacuate the guest to: a node
-// that is Ready, schedulable (not cordoned), not the draining node, satisfies
+// SelectTarget picks the destination node to evacuate the guest to: a node
+// that is Ready, schedulable (not cordoned, no NoSchedule or NoExecute
+// taint), not the draining node, satisfies
 // the guest's node-class requirements (kernel-node label for kernel-boot),
 // and has capacity for the guest's class. Among fitting candidates it picks
 // the one with the most allocatable CPU (a cheap headroom proxy), breaking
@@ -27,9 +28,9 @@ import (
 // until the operator frees capacity. The SwiftMigration Validating phase
 // re-runs the authoritative capacity gate, so a transient race here only
 // costs a retry, never a bad cutover.
-func (r *Reconciler) selectTarget(ctx context.Context, guest *swiftv1alpha1.SwiftGuest, drainingNode string) (string, error) {
+func SelectTarget(ctx context.Context, c client.Client, guest *swiftv1alpha1.SwiftGuest, drainingNode string) (string, error) {
 	var class swiftv1alpha1.SwiftGuestClass
-	if err := r.Get(ctx, client.ObjectKey{Name: guest.Spec.GuestClassRef.Name}, &class); err != nil {
+	if err := c.Get(ctx, client.ObjectKey{Name: guest.Spec.GuestClassRef.Name}, &class); err != nil {
 		if apierrors.IsNotFound(err) {
 			return "", fmt.Errorf("SwiftGuestClass %q not found", guest.Spec.GuestClassRef.Name)
 		}
@@ -41,14 +42,14 @@ func (r *Reconciler) selectTarget(ctx context.Context, guest *swiftv1alpha1.Swif
 	var gpuProfile *gpuv1alpha1.SwiftGPUProfile
 	if guest.OfflineGPUMigratable() {
 		var p gpuv1alpha1.SwiftGPUProfile
-		if err := r.Get(ctx, client.ObjectKey{Namespace: guest.Namespace, Name: guest.Spec.GPUProfileRef.Name}, &p); err != nil {
+		if err := c.Get(ctx, client.ObjectKey{Namespace: guest.Namespace, Name: guest.Spec.GPUProfileRef.Name}, &p); err != nil {
 			return "", fmt.Errorf("get SwiftGPUProfile %q: %w", guest.Spec.GPUProfileRef.Name, err)
 		}
 		gpuProfile = &p
 	}
 
 	var nodes corev1.NodeList
-	if err := r.List(ctx, &nodes); err != nil {
+	if err := c.List(ctx, &nodes); err != nil {
 		return "", fmt.Errorf("list nodes: %w", err)
 	}
 
@@ -71,6 +72,14 @@ func (r *Reconciler) selectTarget(ctx context.Context, guest *swiftv1alpha1.Swif
 			skipped++
 			continue
 		}
+		// The destination pod is bound to the node directly, so the scheduler's
+		// taint check does not run: without this a guest could be sent to a
+		// tainted control-plane or dedicated node. SwiftGuest has no
+		// tolerations, so any hard taint rules the node out.
+		if hardTainted(n) {
+			skipped++
+			continue
+		}
 		// Kernel-boot guests require a kernel-node-labeled target (the
 		// migration webhook enforces this; pre-filter to avoid a doomed
 		// migration object).
@@ -81,13 +90,13 @@ func (r *Reconciler) selectTarget(ctx context.Context, guest *swiftv1alpha1.Swif
 		// A node that fits only once pods already being deleted there are
 		// gone (swiftmigration.TerminatingPodsError) is not a target yet:
 		// the no-target retry picks it up once they are.
-		if err := swiftmigration.NodeHasCapacity(ctx, r.Client, n, &class); err != nil {
+		if err := swiftmigration.NodeHasCapacity(ctx, c, n, &class); err != nil {
 			skipped++
 			continue
 		}
 		// GPU guests: the target must also be vfio-ready with free matching GPUs.
 		if gpuProfile != nil {
-			if err := swiftgpu.GPUNodeHasCapacity(ctx, r.Client, n.Name, gpuProfile); err != nil {
+			if err := swiftgpu.GPUNodeHasCapacity(ctx, c, n.Name, gpuProfile); err != nil {
 				skipped++
 				continue
 			}
@@ -114,6 +123,17 @@ func nodeReady(node *corev1.Node) bool {
 	for _, c := range node.Status.Conditions {
 		if c.Type == corev1.NodeReady {
 			return c.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
+// hardTainted reports whether the node has a taint that keeps a pod without
+// tolerations off it.
+func hardTainted(node *corev1.Node) bool {
+	for _, t := range node.Spec.Taints {
+		if t.Effect == corev1.TaintEffectNoSchedule || t.Effect == corev1.TaintEffectNoExecute {
+			return true
 		}
 	}
 	return false

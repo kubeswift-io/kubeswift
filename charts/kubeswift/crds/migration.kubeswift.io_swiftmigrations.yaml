@@ -145,11 +145,15 @@ spec:
                   and the two before it; a source outside that range, or one that does
                   not report its version (launchers before v0.23.0), fails the migration
                   at Validating with LauncherUpgradeUnsupported (it does not fall back to
-                  Keep). An offline migration always starts the current launcher, so the
-                  field matters for live migrations only.
+                  Keep). UpgradeIfCompatible does fall back to Keep in those cases, and
+                  says so in the LauncherUpgrade condition; node drains use it when the
+                  controller runs with --drain-launcher=UpgradeIfCompatible. An offline
+                  migration always starts the current launcher, so the field matters for
+                  live migrations only.
                 enum:
                 - Keep
                 - Upgrade
+                - UpgradeIfCompatible
                 type: string
               mode:
                 default: auto
@@ -427,7 +431,7 @@ spec:
               launcherUpgrade:
                 description: |-
                   LauncherUpgrade records the launcher move chosen at Validating for
-                  spec.launcher Upgrade: the source and destination launcher images and
+                  spec.launcher Upgrade or UpgradeIfCompatible: the source and destination launcher images and
                   Cloud Hypervisor versions. The destination pod is built against
                   ToImage, recorded here so a controller upgrade during the migration
                   does not change it.

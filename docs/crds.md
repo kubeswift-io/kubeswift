@@ -101,6 +101,7 @@ Represents a running virtual machine instance.
 | `PodScheduled` | The launcher pod has been scheduled to a node. |
 | `GuestRunning` | The VM is running (set by swiftletd via kube-rs DynamicObject patch). |
 | `GPUAllocated` | GPUs have been allocated by the SwiftGPU controller. |
+| `LauncherUpToDate` | Whether the running guest's launcher is the controller's current one. False with reason `Outdated` (a live migration with `launcher: Upgrade` can move it) or `RestartRequired`. Absent while nothing runs. |
 
 ### Example
 

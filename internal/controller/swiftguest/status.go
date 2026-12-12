@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	swiftv1alpha1 "github.com/kubeswift-io/kubeswift/api/swift/v1alpha1"
@@ -122,6 +123,7 @@ func ClearRunState(status *swiftv1alpha1.SwiftGuestStatus, reason, message strin
 			Type: t, Status: metav1.ConditionFalse, Reason: reason, Message: message,
 		})
 	}
+	apimeta.RemoveStatusCondition(&status.Conditions, swiftv1alpha1.ConditionLauncherUpToDate)
 	status.HotplugVolumes = nil
 	if status.Network != nil {
 		status.Network.PrimaryIP = ""
@@ -174,6 +176,8 @@ func MapPodToStatus(guest *swiftv1alpha1.SwiftGuest, pod *corev1.Pod, status *sw
 	if status.PodRef != nil && pod.UID != "" && status.PodRef.UID != pod.UID {
 		ClearRunState(status, "GuestStarting", "a new launcher is starting; nothing from the previous run applies")
 	}
+
+	setLauncherUpToDate(status, pod)
 
 	// Hot-plugged volumes, as the launcher reports them. A new launcher has
 	// none until it plugs them in again.
