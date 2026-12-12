@@ -179,10 +179,13 @@ webhooks:
         apiGroups: ["kernel.kubeswift.io"]
         apiVersions: ["v1alpha1"]
         resources: ["swiftkernels"]
-  # Phase 4 drain integration. Fires on EVERY pod eviction cluster-wide; the
-  # handler fast-allows any pod that is not a SwiftGuest launcher pod.
-  # failurePolicy: Ignore so a webhook outage never breaks evictions (the
-  # per-guest PodDisruptionBudget is the hard floor). sideEffects:
+  # Phase 4 drain integration. Fires on EVERY pod eviction cluster-wide
+  # unless webhook.evictionNamespaceSelector narrows it; the handler
+  # fast-allows any pod that is not a SwiftGuest launcher pod. The filter cannot
+  # be narrower: an Eviction carries the pod's name but not its labels, and a
+  # launcher is named after its guest. failurePolicy: Ignore with a short
+  # timeout, so a webhook outage never breaks evictions and barely delays them
+  # (the per-guest PodDisruptionBudget is the hard floor). sideEffects:
   # NoneOnDryRun because the handler stamps a drain-requested marker on the
   # SwiftGuest (skipped on dry-run).
   - name: veviction.kubeswift.io
@@ -190,7 +193,11 @@ webhooks:
     sideEffects: NoneOnDryRun
     failurePolicy: Ignore
     matchPolicy: Equivalent
-    timeoutSeconds: 10
+    timeoutSeconds: 3
+    {{- with .Values.webhook.evictionNamespaceSelector }}
+    namespaceSelector:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
     clientConfig:
       service:
         namespace: {{ .Values.namespace }}

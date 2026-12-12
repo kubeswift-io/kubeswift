@@ -16,6 +16,8 @@
 //     VFIO/GPU guest → DENIES (429) with a manual-handling message and does
 //     NOT stamp a marker (no auto-migration).
 //   - not a SwiftGuest launcher pod, or pod already gone → ALLOWS.
+//   - the pod cannot be read → ALLOWS: it may be unrelated to KubeSwift, and
+//     a guest is still held by its PodDisruptionBudget.
 //
 // The marker is inert until the drain controller ships (Phase 4 PR 4): this
 // PR wires the webhook only. The webhook is registered with
@@ -64,12 +66,15 @@ func (h *Handler) Handle(ctx context.Context, req admission.Request) admission.R
 			// already deleted it): nothing to protect — let drain proceed.
 			return admission.Allowed("pod not found")
 		}
-		// Transient read error: deny-with-retry (429) rather than a 500 so
-		// drain keeps looping safely instead of hard-failing. (failurePolicy
-		// Ignore covers webhook-CALL failures at the apiserver; this is a
-		// handler-internal read error, which we choose to surface as
-		// retryable so we never accidentally allow a guest eviction.)
-		return denyRetry(fmt.Sprintf("transient error reading pod %s/%s; retry", req.Namespace, req.Name))
+		// Without the pod we cannot tell a launcher from an unrelated pod, and
+		// this webhook sees every eviction in the cluster: denying would hold
+		// up workloads that have nothing to do with KubeSwift (#1071). Allow,
+		// as failurePolicy: Ignore does when the webhook cannot be reached. A
+		// running guest is still held by its PodDisruptionBudget, which the
+		// apiserver checks after admission, and the drain's retry comes back
+		// here to mark it.
+		log.Error(err, "could not read the pod being evicted; leaving the decision to its PodDisruptionBudget")
+		return admission.Allowed("could not read the pod; its PodDisruptionBudget decides")
 	}
 
 	guestName := pod.Labels[guestLabelKey]

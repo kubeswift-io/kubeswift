@@ -7,10 +7,12 @@ import (
 
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	swiftv1alpha1 "github.com/kubeswift-io/kubeswift/api/swift/v1alpha1"
@@ -256,6 +258,42 @@ func TestHandle_MarkerIdempotent(t *testing.T) {
 	}
 	if got := markerOf(t, c, ns, "g"); got != "worker-2" {
 		t.Errorf("marker = %q, want worker-2 (unchanged)", got)
+	}
+}
+
+// TestHandle_ReadErrors: a pod that cannot be read may have nothing to do with
+// KubeSwift, so its eviction is allowed (#1071). A pod known to be a launcher
+// stays denied when only its SwiftGuest cannot be read.
+func TestHandle_ReadErrors(t *testing.T) {
+	const ns = "default"
+	for _, tc := range []struct {
+		name        string
+		fails       func(client.Object) bool
+		wantAllowed bool
+	}{
+		{"pod read fails", func(o client.Object) bool { _, ok := o.(*corev1.Pod); return ok }, true},
+		{"guest read fails", func(o client.Object) bool { _, ok := o.(*swiftv1alpha1.SwiftGuest); return ok }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fake.NewClientBuilder().WithScheme(scheme.Scheme).
+				WithObjects(guestPod("g-pod", ns, "g", "worker-2"), swiftGuest("g", ns, nil)).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+						if tc.fails(obj) {
+							return apierrors.NewTimeoutError("cache not synced", 0)
+						}
+						return cl.Get(ctx, key, obj, opts...)
+					},
+				}).Build()
+
+			resp := (&Handler{Client: c}).Handle(context.Background(), evictReq(ns, "g-pod", false))
+			if resp.Allowed != tc.wantAllowed {
+				t.Fatalf("Allowed = %v, want %v (msg=%q)", resp.Allowed, tc.wantAllowed, respMsg(resp))
+			}
+			if !tc.wantAllowed && resp.Result.Code != http.StatusTooManyRequests {
+				t.Errorf("code = %d, want 429", resp.Result.Code)
+			}
+		})
 	}
 }
 

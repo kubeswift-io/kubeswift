@@ -165,12 +165,40 @@ networking, live-migration mTLS enabled:
 > kubectl drain <node> --ignore-daemonsets --delete-emptydir-data
 > ```
 
+## Limiting which namespaces call the webhook
+
+The API server calls the eviction webhook for every pod eviction in the cluster,
+not only for guests: the request carries no pod labels to filter on. Unrelated
+pods are allowed at once, and a webhook that does not answer delays an eviction
+by at most 3 seconds.
+
+To skip the call for namespaces that hold no guests, set a selector in the chart
+values and label the namespaces that do:
+
+```yaml
+webhook:
+  enabled: true
+  evictionNamespaceSelector:
+    matchLabels:
+      kubeswift.io/guests: "true"
+```
+
+```bash
+kubectl label namespace <namespace> kubeswift.io/guests=true
+```
+
+Label the namespaces **before** setting the selector. A drain does not migrate
+guests in a namespace the selector leaves out: the PDB blocks their eviction and
+the drain waits until you move them.
+
 ## Failure modes
 
 | Mode | Behaviour |
 |---|---|
 | Webhook up, migratable guest | mark → migrate → cutover deletes src → drain proceeds |
 | Webhook **down** (`Ignore`) | admission skipped → the `maxUnavailable:0` PDB still blocks the eviction (429) → drain stalls **safely**; VM protected; no auto-migration (investigate the controller) |
+| Webhook up, but it cannot read the pod | eviction allowed by the webhook; a guest's PDB still blocks it (429), and the next retry marks the guest |
+| Namespace left out by `webhook.evictionNamespaceSelector` | webhook not called → the PDB blocks a guest's eviction (429); no auto-migration |
 | No schedulable target | webhook keeps denying with a clear message; drain stalls; free capacity or `--force` |
 | Migration fails mid-drain | marker stays; `SwiftMigration` shows the failure; webhook keeps denying (VM unharmed — live pre-copy never pauses the source). `kubectl delete swiftmigration <name>` to retry, or handle manually |
 | `drainPolicy: Block` / `migration.enabled=false` | deny with a manual-handling message; move the guest manually or `--force` |
