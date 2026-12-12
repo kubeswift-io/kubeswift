@@ -133,6 +133,9 @@ spec:
             - --leader-elect
             {{- if .Values.webhook.enabled }}
             - --webhook-enabled=true
+            {{- if .Values.subresources.enabled }}
+            - --subresources-bind-address=:8444
+            {{- end }}
             {{- else }}
             - --webhook-enabled=false
             {{- end }}
@@ -162,6 +165,10 @@ spec:
           ports:
             - containerPort: 9443
               name: webhook
+            {{- if and .Values.webhook.enabled .Values.subresources.enabled }}
+            - containerPort: 8444
+              name: subresources
+            {{- end }}
             - containerPort: 8080
               name: metrics
             - containerPort: 8081

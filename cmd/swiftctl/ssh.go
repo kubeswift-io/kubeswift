@@ -74,9 +74,15 @@ var sshCmd = &cobra.Command{
 	Use:          "ssh [guest-name] [-- command...]",
 	Short:        "SSH into the guest VM",
 	SilenceUsage: true,
-	Long: `SSH into the guest VM using status.network.primaryIP.
-Execs into the launcher pod and runs ssh to the guest. Requires the guest to be Running
-and status.network.primaryIP to be populated.
+	Long: `SSH into the guest VM.
+
+When the cluster serves subresources.kubeswift.io, runs your local ssh with
+"swiftctl proxy" as its ProxyCommand: your keys and agent stay on this machine,
+known_hosts records the guest as GUEST.NS.swiftguest, and --ssh-opt passes any
+other ssh option. Needs get swiftguests/portforward in that group, no pod exec.
+
+Otherwise (older clusters) execs into the launcher pod and runs ssh there with
+the key from -i. Requires the guest to be Running with status.network.primaryIP.
 
 With no trailing command, opens an interactive shell (requires a terminal). Pass a
 command after "--" to run it non-interactively and return its output, like
@@ -90,8 +96,15 @@ command after "--" to run it non-interactively and return its output, like
 
 func init() {
 	sshCmd.Flags().StringVarP(&sshUser, "user", "u", "kubeswift", "SSH username")
-	sshCmd.Flags().StringVarP(&sshIdentity, "identity", "i", "~/.ssh/id_rsa", "Path to SSH private key")
+	sshCmd.Flags().StringVarP(&sshIdentity, "identity", "i", "~/.ssh/id_rsa", "Path to SSH private key (local ssh: passed as -i only when set)")
+	sshCmd.Flags().StringArrayVar(&sshOpts, "ssh-opt", nil, "Extra argument for the local ssh client, repeatable (e.g. --ssh-opt=-A)")
+	sshCmd.Flags().BoolVar(&sshInLauncher, "in-launcher", false, "Run ssh inside the launcher pod (pod exec) even when the subresources API is served")
 }
+
+var (
+	sshOpts       []string
+	sshInLauncher bool
+)
 
 // sshExecCommand builds the launcher exec command that runs ssh to the guest.
 // Every value is a quoted positional arg, so the untrusted primaryIP (a pod
@@ -132,6 +145,20 @@ func runSSH(cmd *cobra.Command, args []string) error {
 	// non-interactively and stream its output (ssh host <command> semantics).
 	interactive := len(remoteArgs) == 0
 	ns := getNamespace()
+
+	if !sshInLauncher {
+		cfg, err := subresourcesConfig()
+		if err != nil {
+			return err
+		}
+		if cfg != nil {
+			identity, err := expandPath(sshIdentity)
+			if err != nil {
+				return err
+			}
+			return sshViaProxy(guestName, sshUser, identity, cmd.Flags().Changed("identity"), sshOpts, remoteArgs)
+		}
+	}
 
 	config, err := kubeConfig.ToRESTConfig()
 	if err != nil {

@@ -288,3 +288,154 @@ metadata:
 spec:
   policyName: kubeswift-sandbox-launcher-status-gate
   validationActions: [Deny]
+---
+# LAUNCHER POD GATE. A launcher pod runs privileged, and the controller and
+# swiftletd talk through its annotations: swiftletd executes the action
+# annotations it finds on its own pod (snapshot, migration, identity,
+# sandbox-exec, hotplug) and the controller trusts the status annotations
+# swiftletd writes back. Anyone allowed to update pods in the namespace (the
+# built-in edit role) could otherwise drive those actions, spoof status, or
+# change a running launcher's image or add an ephemeral container to it.
+#
+# After creation, only the controller may change a launcher pod's spec or any
+# *kubeswift.io/ label or annotation. The pod's own launcher ServiceAccount
+# (swiftletd) may change *kubeswift.io/ annotations that are not inputs: its
+# status reports. Everyone else may still change other metadata (a team label,
+# a tooling annotation). Status (kubelet) and resize are other subresources and
+# are not matched.
+#
+# A launcher pod is one running as a launcher ServiceAccount: reserved by the
+# gate above, and immutable on a pod, so it identifies the pod for its life.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kubeswift-launcher-pod-gate
+  labels:
+    app.kubernetes.io/name: kubeswift
+    app.kubernetes.io/component: admission-policy
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers"]
+  matchConditions:
+    - name: launcher-pod
+      expression: >-
+        has(oldObject.spec.serviceAccountName) &&
+        (oldObject.spec.serviceAccountName in ['kubeswift-launcher', 'kubeswift-sandbox-launcher'] ||
+         oldObject.spec.serviceAccountName.startsWith('kubeswift-sandbox-launcher-'))
+    - name: not-controller
+      expression: >-
+        request.userInfo.username != 'system:serviceaccount:kubeswift-system:controller-manager'
+  variables:
+    - name: ownLauncher
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:' + request.namespace + ':' + oldObject.spec.serviceAccountName
+    - name: oldAnn
+      expression: "oldObject.metadata.?annotations.orValue({})"
+    - name: newAnn
+      expression: "object.metadata.?annotations.orValue({})"
+    - name: oldLabels
+      expression: "oldObject.metadata.?labels.orValue({})"
+    - name: newLabels
+      expression: "object.metadata.?labels.orValue({})"
+    # Every *kubeswift.io/ annotation key added, changed or removed.
+    - name: annChanged
+      expression: >-
+        variables.newAnn.filter(k, k.contains('kubeswift.io/') && (!(k in variables.oldAnn) || variables.oldAnn[k] != variables.newAnn[k])) +
+        variables.oldAnn.filter(k, k.contains('kubeswift.io/') && !(k in variables.newAnn))
+    - name: labelsChanged
+      expression: >-
+        variables.newLabels.exists(k, k.contains('kubeswift.io/') && (!(k in variables.oldLabels) || variables.oldLabels[k] != variables.newLabels[k])) ||
+        variables.oldLabels.exists(k, k.contains('kubeswift.io/') && !(k in variables.newLabels))
+    # Keys the controller writes and swiftletd acts on. swiftletd itself writes
+    # only kubeswift.io/ status keys.
+    - name: inputChanged
+      expression: >-
+        variables.annChanged.exists(k, !k.startsWith('kubeswift.io/') ||
+          k.endsWith('-action') || k.endsWith('-action-id') || k.endsWith('-action-args') ||
+          k in ['kubeswift.io/migration-phase2-unsafe-plaintext', 'kubeswift.io/hotplug-volumes', 'kubeswift.io/hotplug-force-detach'])
+  validations:
+    - expression: "object.spec == oldObject.spec"
+      message: >-
+        a KubeSwift launcher pod runs privileged; only the KubeSwift controller
+        may change its spec or add ephemeral containers to it
+      reason: Forbidden
+    - expression: "!variables.labelsChanged"
+      message: >-
+        only the KubeSwift controller may change kubeswift.io labels on a
+        KubeSwift launcher pod
+      reason: Forbidden
+    - expression: >-
+        variables.ownLauncher ? !variables.inputChanged : size(variables.annChanged) == 0
+      messageExpression: >-
+        'only the KubeSwift controller may change the kubeswift.io annotations ' +
+        variables.annChanged.join(', ') + ' on a KubeSwift launcher pod'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kubeswift-launcher-pod-gate
+  labels:
+    app.kubernetes.io/name: kubeswift
+    app.kubernetes.io/component: admission-policy
+spec:
+  policyName: kubeswift-launcher-pod-gate
+  validationActions: [Deny]
+---
+# LAUNCHER EXEC GATE (opt-in per namespace). exec, attach and port-forward into
+# a privileged launcher is root on its node, and the built-in edit role grants
+# them. On CONNECT an admission policy sees the exec options and the pod name,
+# never the pod, so it cannot tell a launcher from any other pod: the rule is
+# per namespace. In a namespace labelled
+#   kubeswift.io/launcher-isolation: enforced
+# only KubeSwift itself may exec, attach or port-forward into ANY pod: the
+# controller (pod-mode relay) and the gateway, each still held to its exact
+# commands by its own gate. Label namespaces that run only KubeSwift
+# workloads; users reach consoles through KubeSwift instead of pod exec.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kubeswift-launcher-exec-gate
+  labels:
+    app.kubernetes.io/name: kubeswift
+    app.kubernetes.io/component: admission-policy
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CONNECT"]
+        resources: ["pods/exec", "pods/attach", "pods/portforward"]
+  # The namespace label is matched by the binding's namespaceSelector: on
+  # CONNECT the policy's namespaceObject is empty.
+  validations:
+    - expression: >-
+        request.userInfo.username in [
+          'system:serviceaccount:kubeswift-system:controller-manager',
+          'system:serviceaccount:kubeswift-system:kubeswift-gateway']
+      messageExpression: >-
+        'namespace ' + request.namespace + ' is labelled kubeswift.io/launcher-isolation=enforced: ' +
+        request.subResource + ' into its pods is reserved for KubeSwift (it runs privileged VM launchers); ' +
+        'use swiftctl console or the KubeSwift UI'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kubeswift-launcher-exec-gate
+  labels:
+    app.kubernetes.io/name: kubeswift
+    app.kubernetes.io/component: admission-policy
+spec:
+  policyName: kubeswift-launcher-exec-gate
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubeswift.io/launcher-isolation: enforced

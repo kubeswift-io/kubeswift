@@ -19,6 +19,8 @@ metadata:
     pod-security.kubernetes.io/enforce: privileged
     pod-security.kubernetes.io/audit: privileged
     pod-security.kubernetes.io/warn: privileged
+    # Only pod-mode launchers live here: nobody but KubeSwift execs in them.
+    kubeswift.io/launcher-isolation: enforced
 ---
 # The RuntimeClass a Pod names to run in a microVM. No node has this handler:
 # a Pod that reaches a kubelet without being rewritten never starts a
@@ -240,9 +242,19 @@ spec:
     - name: controller-manager-credential
       expression: >-
         request.userInfo.username == 'system:serviceaccount:{{ .Values.namespace }}:controller-manager'
+    {{- if not (and .Values.webhook.enabled .Values.subresources.enabled) }}
+  # Without the subresources API the controller execs nowhere else.
   validations:
     - expression: >-
         request.namespace == '{{ $ns }}' && request.subResource == 'exec' &&
+    {{- else }}
+    # Elsewhere kubeswift-controller-exec-gate holds it to the console bridges.
+    - name: pod-mode-namespace
+      expression: "request.namespace == '{{ $ns }}'"
+  validations:
+    - expression: >-
+        request.subResource == 'exec' &&
+    {{- end }}
         has(object.container) && object.container == 'launcher' &&
         has(object.command) && size(object.command) == 3 &&
         object.command[0] == 'sh' && object.command[1] == '-c' &&

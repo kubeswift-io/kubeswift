@@ -50,6 +50,7 @@ import (
 	"github.com/kubeswift-io/kubeswift/internal/sandbox/materialize"
 	"github.com/kubeswift-io/kubeswift/internal/sandbox/podmode"
 	"github.com/kubeswift-io/kubeswift/internal/scheme"
+	"github.com/kubeswift-io/kubeswift/internal/subresources"
 	"github.com/kubeswift-io/kubeswift/internal/version"
 	evictionwebhook "github.com/kubeswift-io/kubeswift/internal/webhook/eviction"
 	podmodewebhook "github.com/kubeswift-io/kubeswift/internal/webhook/podmode"
@@ -102,6 +103,10 @@ func main() {
 	webhookPort := flag.Int("webhook-port", defaultWebhookPort, "Port for webhook server")
 	webhookHost := flag.String("webhook-host", defaultWebhookHost, "Host for webhook server")
 	webhookCertDir := flag.String("webhook-cert-dir", defaultCertDir, "Directory containing webhook TLS certs (tls.crt, tls.key)")
+	subresourcesAddr := flag.String("subresources-bind-address", "",
+		"Serve the aggregated API subresources.kubeswift.io (SwiftGuest console and port-forward, "+
+			"for users authorized on swiftguests/console and swiftguests/portforward) on this address, "+
+			"with the webhook's serving certificate. Empty disables it.")
 	metricsAddr := flag.String("metrics-bind-address", ":8080", "Address for metrics endpoint")
 	metricsSecure := flag.Bool("metrics-secure", true,
 		"Serve metrics over HTTPS to callers the apiserver authenticates and authorizes for GET /metrics "+
@@ -464,6 +469,19 @@ func main() {
 	}).SetupWithManager(mgr); err != nil {
 		klog.ErrorS(err, "unable to create SwiftStorageLocation controller")
 		os.Exit(1)
+	}
+
+	if *subresourcesAddr != "" {
+		if err := mgr.Add(&subresources.Server{
+			Addr:      *subresourcesAddr,
+			CertDir:   certDir,
+			Config:    mgr.GetConfig(),
+			Clientset: clientset,
+			Reader:    mgr.GetAPIReader(),
+		}); err != nil {
+			klog.ErrorS(err, "unable to add the subresources API server")
+			os.Exit(1)
+		}
 	}
 
 	// Node, API server and admin-set addresses dropped by restricted sandboxes,

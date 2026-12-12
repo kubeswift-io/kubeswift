@@ -596,14 +596,46 @@ Practically:
   token every launcher pod mounts) or the controller. The built-in `edit` and
   `admin` roles grant that verb, so without the gate they could mint a launcher
   token directly.
-- **Still open: other routes to the same power.** The built-in `edit` and
-  `admin` roles also grant `impersonate serviceaccounts` (act as the launcher
-  ServiceAccount) and `create pods/exec`, which reaches the privileged launcher
-  *directly*; `swiftctl console` and `swiftctl ssh` use exactly that. Neither
-  is gated: admission policy cannot see impersonation, and a policy on exec
-  cannot tell a launcher pod from any other. **Treat `edit`/`admin` in a
-  namespace that runs launchers as node-admin**, or grant a narrower role there
-  that omits these verbs.
+- **Launcher pod changes — closed (GHSA-qhxf-4m2p-mcvg).**
+  `kubeswift-launcher-pod-gate` lets only the controller change a launcher
+  pod's spec, add an ephemeral container to it, or change any `*kubeswift.io/`
+  label or annotation on it. The pod's own launcher ServiceAccount may change
+  the `kubeswift.io/` annotations swiftletd reports, never the inputs (the
+  `*-action`, `*-action-id` and `*-action-args` keys, the plaintext migration
+  acknowledgement, the hotplug keys). Before it, the built-in `edit` role could
+  write the action annotations swiftletd executes, for example a migration
+  `send` to a host of its choosing, without exec. Other metadata stays
+  editable. swiftletd also refuses a plaintext migration target that is not
+  `tcp:<IP>:6789`, the only shape the controller writes.
+- **exec, attach and port-forward — opt-in per namespace.** The built-in
+  `edit` and `admin` roles grant `create pods/exec` (and attach,
+  port-forward), which reaches the privileged launcher directly. An admission
+  policy on exec sees only the pod's name, so it cannot single out launchers;
+  `kubeswift-launcher-exec-gate` therefore works per namespace. In a namespace
+  labelled `kubeswift.io/launcher-isolation: enforced`, only the controller
+  and the gateway may exec, attach or port-forward into any pod, each still
+  held to its own commands by its own gate. The chart labels the pod-mode
+  namespace. Label the namespaces that run only KubeSwift workloads; users
+  then reach consoles through KubeSwift, not pod exec.
+- **Console and SSH without pod exec.** `swiftctl console`, `ssh`,
+  `port-forward` and `proxy` go through the aggregated API
+  `subresources.kubeswift.io` (`get swiftguests/console`,
+  `get swiftguests/portforward`), authorized on the SwiftGuest by the API
+  server. controller-manager runs the bridge in the launcher as itself, and
+  `kubeswift-controller-exec-gate` holds its exec to the serial-socket bridge
+  and to `socat - TCP4:<IPv4>:<port>`. The server refuses requests that do not
+  carry the API server's front-proxy client certificate. Needs
+  `webhook.enabled` (its certificate); without it swiftctl falls back to pod
+  exec.
+- **`kubeswift-vm-editor` — the role to grant tenants.** A namespace that runs
+  launchers must admit privileged pods, so anyone who can create a pod there,
+  directly or through a Deployment or Job, is node admin regardless of the
+  gates above; so is `impersonate serviceaccounts`, which admission cannot
+  see. **Treat `edit`/`admin` in such a namespace as node admin.** Bind
+  `kubeswift-vm-editor` instead: full use of the KubeSwift resources (not
+  their status), read pods and their logs, delete pods, and the PVCs,
+  Secrets, ConfigMaps and Services a guest uses. No pod creation, pod
+  changes, exec, attach, port-forward, ephemeral containers or impersonation.
 - **The UI's console no longer needs `pods/exec` (G9).** The gateway's console,
   sandbox shell and sandbox log view used to exec in the launcher as the user,
   so the Console capability and the edge `kubeswift-vm-reader` role granted

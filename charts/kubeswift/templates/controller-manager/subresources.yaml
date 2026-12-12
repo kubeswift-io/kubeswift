@@ -1,0 +1,128 @@
+{{- if and .Values.webhook.enabled .Values.subresources.enabled }}
+{{- $podMode := .Values.sandboxMaterialize.podMode }}
+# Aggregated API subresources.kubeswift.io, served by controller-manager
+# (--subresources-bind-address) with the webhook's certificate. The API server
+# authorizes each request (get swiftguests/console | swiftguests/portforward in
+# this group) and proxies it; controller-manager then execs the console or
+# port bridge in the guest's launcher as itself. Users need no pod exec.
+apiVersion: apiregistration.k8s.io/v1
+kind: APIService
+metadata:
+  name: v1alpha1.subresources.kubeswift.io
+  labels:
+    app.kubernetes.io/name: kubeswift
+    app.kubernetes.io/component: subresources
+  annotations:
+    cert-manager.io/inject-ca-from: {{ .Values.namespace }}/kubeswift-webhook-cert
+spec:
+  group: subresources.kubeswift.io
+  version: v1alpha1
+  groupPriorityMinimum: 1000
+  versionPriority: 15
+  service:
+    name: kubeswift-webhook-service
+    namespace: {{ .Values.namespace }}
+    port: 8444
+---
+# Read the API server's front-proxy CA, to verify that a request came through it.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kubeswift-subresources-auth-reader
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: kubeswift
+    app.kubernetes.io/component: subresources
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: extension-apiserver-authentication-reader
+subjects:
+  - kind: ServiceAccount
+    name: controller-manager
+    namespace: {{ .Values.namespace }}
+---
+# Exec into launchers, cluster-wide. kubeswift-controller-exec-gate below
+# holds this credential's exec to the console and port bridges in a launcher
+# container.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeswift-subresources
+  labels:
+    app.kubernetes.io/name: kubeswift
+    app.kubernetes.io/component: subresources
+rules:
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kubeswift-subresources
+  labels:
+    app.kubernetes.io/name: kubeswift
+    app.kubernetes.io/component: subresources
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kubeswift-subresources
+subjects:
+  - kind: ServiceAccount
+    name: controller-manager
+    namespace: {{ .Values.namespace }}
+{{- if .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" }}
+---
+# The launcher is privileged, so exec in it is root on its node: hold the
+# controller-manager's exec to exactly the two bridges
+# (internal/subresources ConsoleBridge, PortBridge), in a launcher container.
+# The pod-mode namespace has its own gate (kubeswift-pod-mode-exec-gate).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kubeswift-controller-exec-gate
+  labels:
+    app.kubernetes.io/name: kubeswift
+    app.kubernetes.io/component: subresources
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CONNECT"]
+        resources: ["pods/exec", "pods/attach", "pods/portforward"]
+  matchConditions:
+    - name: controller-manager-credential
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:{{ .Values.namespace }}:controller-manager'
+    {{- if $podMode.enabled }}
+    - name: not-pod-mode-namespace
+      expression: "request.namespace != '{{ $podMode.namespace }}'"
+    {{- end }}
+  validations:
+    - expression: >-
+        request.subResource == 'exec' &&
+        has(object.container) && object.container == 'launcher' &&
+        has(object.command) && size(object.command) == 3 &&
+        object.command[0] == 'sh' && object.command[1] == '-c' && (
+        object.command[2].matches(r'^for i in \$\(seq 1 15\); do test -S /var/lib/kubeswift/run/[a-z0-9][a-z0-9.-]*/serial\.sock && break; sleep 1; done; test -S /var/lib/kubeswift/run/[a-z0-9][a-z0-9.-]*/serial\.sock \|\| \{ echo serial socket not found; exit 1; \}; exec socat - UNIX-CONNECT:/var/lib/kubeswift/run/[a-z0-9][a-z0-9.-]*/serial\.sock$') ||
+        object.command[2].matches(r'^exec socat - TCP4:[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]{1,5}$'))
+      message: >-
+        the kubeswift controller-manager may exec only the console and port
+        bridges, in a launcher container
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kubeswift-controller-exec-gate
+  labels:
+    app.kubernetes.io/name: kubeswift
+    app.kubernetes.io/component: subresources
+spec:
+  policyName: kubeswift-controller-exec-gate
+  validationActions: [Deny]
+{{- end }}
+{{- end }}

@@ -67,6 +67,12 @@ ValidatingAdmissionPolicy/kubeswift-launcher-sa-token-secret-gate
 ValidatingAdmissionPolicyBinding/kubeswift-launcher-sa-token-secret-gate
 ValidatingAdmissionPolicy/kubeswift-launcher-sa-tokenrequest-gate
 ValidatingAdmissionPolicyBinding/kubeswift-launcher-sa-tokenrequest-gate
+ValidatingAdmissionPolicy/kubeswift-launcher-pod-gate
+ValidatingAdmissionPolicyBinding/kubeswift-launcher-pod-gate
+ValidatingAdmissionPolicy/kubeswift-launcher-exec-gate
+ValidatingAdmissionPolicyBinding/kubeswift-launcher-exec-gate
+ValidatingAdmissionPolicy/kubeswift-controller-exec-gate
+ValidatingAdmissionPolicyBinding/kubeswift-controller-exec-gate
 ValidatingAdmissionPolicy/kubeswift-gateway-exec-gate
 ValidatingAdmissionPolicyBinding/kubeswift-gateway-exec-gate"
 

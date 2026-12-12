@@ -1,6 +1,10 @@
 #!/bin/bash
 # run.sh — Phase 2 manual demo: orchestrate the kubectl annotate sequence.
 #
+# NOTE: kubeswift-launcher-pod-gate (launcherSAGate.enabled, on by default)
+# lets only the KubeSwift controller write action annotations on a launcher
+# pod, so this script works only with the gate off. Use a SwiftMigration.
+#
 # Reads STATE_FILE (from source.sh + destination.sh), writes the
 # annotation sequence per design §7.2 steps 4–8, polls for terminal
 # statuses on both pods.

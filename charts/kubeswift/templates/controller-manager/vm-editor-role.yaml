@@ -1,0 +1,100 @@
+# kubeswift-vm-editor: a tenant role for namespaces that run KubeSwift
+# workloads. Bind it with a RoleBinding per namespace, in place of the
+# built-in edit role:
+#
+#   kubectl -n <ns> create rolebinding <user>-vm-editor \
+#     --clusterrole=kubeswift-vm-editor --user=<user>
+#
+# Launchers run privileged, so a namespace that runs them must admit
+# privileged pods, and edit there is node admin: it can create pods (directly
+# or through a Deployment, Job, ...), exec into a launcher, change pods and
+# impersonate ServiceAccounts. This role grants none of that: full use of the
+# KubeSwift resources (not their status), read access to pods and their logs
+# (consoles are pods/log), pod deletion, and the PVCs, Secrets, ConfigMaps
+# and Services a guest uses. Consoles and sandbox exec go through KubeSwift
+# (the gateway, swiftctl), which check the virtual subresources below.
+#
+# Cluster-scoped reads (SwiftGuestClasses, SwiftGPUNodes, nodes) need a
+# ClusterRoleBinding of their own; this role does not grant them.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeswift-vm-editor
+  labels:
+    app.kubernetes.io/name: kubeswift
+    app.kubernetes.io/component: rbac
+rules:
+  - apiGroups: ["swift.kubeswift.io"]
+    resources: ["swiftguests", "swiftguestpools", "swiftvolumeattachments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: ["image.kubeswift.io"]
+    resources: ["swiftimages", "swiftimagepublishes"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: ["kernel.kubeswift.io"]
+    resources: ["swiftkernels"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: ["seed.kubeswift.io"]
+    resources: ["swiftseedprofiles"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: ["gpu.kubeswift.io"]
+    resources: ["swiftgpuprofiles"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: ["snapshot.kubeswift.io"]
+    resources: ["swiftsnapshots", "swiftrestores", "swiftsnapshotschedules"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: ["migration.kubeswift.io"]
+    resources: ["swiftmigrations"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: ["sandbox.kubeswift.io"]
+    resources: ["swiftsandboxes", "swiftsandboxpools", "swiftartifactplacements"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: ["sandbox.kubeswift.io"]
+    resources: ["swiftsandboxpools/scale"]
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["storage.kubeswift.io"]
+    resources: ["swiftstoragelocations"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  # Read-only status, so kubectl get -o yaml works; writes stay with the controller.
+  - apiGroups: ["swift.kubeswift.io", "image.kubeswift.io", "kernel.kubeswift.io", "seed.kubeswift.io", "gpu.kubeswift.io", "snapshot.kubeswift.io", "migration.kubeswift.io", "sandbox.kubeswift.io", "storage.kubeswift.io"]
+    resources: ["*/status"]
+    verbs: ["get"]
+  # Virtual subresources KubeSwift checks (SubjectAccessReview) before it
+  # opens a console or exec for the user. No pods/exec.
+  - apiGroups: ["swift.kubeswift.io"]
+    resources: ["swiftguests/console", "swiftguests/portforward"]
+    verbs: ["create"]
+  # The aggregated API (subresources.enabled): swiftctl console,
+  # port-forward and ssh.
+  - apiGroups: ["subresources.kubeswift.io"]
+    resources: ["swiftguests/console", "swiftguests/portforward"]
+    verbs: ["get"]
+  - apiGroups: ["sandbox.kubeswift.io"]
+    resources: ["swiftsandboxes/exec"]
+    verbs: ["create"]
+  - apiGroups: ["sandbox.kubeswift.io"]
+    resources: ["swiftsandboxes/log"]
+    verbs: ["get"]
+  # Pods: read, logs (sandbox consoles), delete (the controller recreates a
+  # launcher). No create, update, patch, exec, attach, portforward or
+  # ephemeralcontainers.
+  - apiGroups: [""]
+    resources: ["pods", "pods/log"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims", "secrets", "configmaps", "services"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+  - apiGroups: [""]
+    resources: ["events", "endpoints"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshots"]
+    verbs: ["get", "list", "watch"]

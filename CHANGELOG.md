@@ -6,6 +6,50 @@ All notable changes to KubeSwift are documented here.
 
 ## [Unreleased]
 
+### Security
+
+- **Launcher pods can be changed only by KubeSwift** (GHSA-qhxf-4m2p-mcvg).
+  swiftletd executes the action annotations on its own pod, and anyone allowed
+  to update pods in the namespace (the built-in `edit` role) could write them:
+  for example a migration `send` of a running guest's memory to a host of their
+  choosing, without exec. New ValidatingAdmissionPolicy
+  `kubeswift-launcher-pod-gate` (on with `launcherSAGate.enabled`, the default):
+  only the controller may change a launcher pod's spec, ephemeral containers or
+  `*kubeswift.io/` labels and annotations; the pod's own launcher ServiceAccount
+  may change only the status annotations swiftletd reports. It protects running
+  launchers as soon as the chart is upgraded. swiftletd also refuses a
+  plaintext migration target other than `tcp:<IP>:6789` (new launchers only).
+  `test/migration/manual/run.sh`, which annotates launcher pods by hand, no
+  longer works with the gate on.
+- **Exec isolation for launcher namespaces (opt-in).** In a namespace labelled
+  `kubeswift.io/launcher-isolation: enforced`, the new ValidatingAdmissionPolicy
+  `kubeswift-launcher-exec-gate` refuses `pods/exec`, `pods/attach` and
+  `pods/portforward` from anyone but the KubeSwift controller and gateway.
+  Exec into a privileged launcher is root on its node, and the built-in `edit`
+  role grants it. The chart labels the pod-mode namespace
+  (`sandboxMaterialize.podMode.namespace`); label your own namespaces that run
+  only KubeSwift workloads.
+- **New ClusterRole `kubeswift-vm-editor`**, to bind per namespace in place of
+  the built-in `edit` role where launchers run: full use of the KubeSwift
+  resources, read pods and logs, delete pods, PVCs/Secrets/ConfigMaps/Services;
+  no pod creation or changes, exec, attach, port-forward or impersonation
+  (each of which is node admin in a namespace that admits privileged pods).
+- **Console, SSH and port-forward without pod exec.** New aggregated API
+  `subresources.kubeswift.io/v1alpha1`, served by controller-manager
+  (`subresources.enabled`, default on; needs `webhook.enabled` for its
+  certificate): `swiftguests/console` and `swiftguests/portforward`, authorized
+  as `get` in that group (granted by `kubeswift-vm-editor`). `swiftctl console`
+  uses it; `swiftctl ssh` now runs your local `ssh` through it (`swiftctl proxy`
+  as ProxyCommand: your keys, agent and `known_hosts`, host key recorded as
+  `<guest>.<ns>.swiftguest`; `--ssh-opt`, `--in-launcher` for the old path);
+  new `swiftctl port-forward` and `swiftctl proxy`. On clusters without the API,
+  console and ssh fall back to pod exec; that console bridge now runs over a
+  pipe, not a TTY, so it no longer stays attached to the guest's serial socket
+  after swiftctl exits. controller-manager gains cluster-wide
+  `create pods/exec`, held by the new `kubeswift-controller-exec-gate` to the
+  console and port bridges in a launcher container; `kubeswift-pod-mode-exec-gate`
+  now covers only the pod-mode namespace.
+
 ### Fixed
 
 - A guest that exposes a port (`spec.network.ports`) can now reach other

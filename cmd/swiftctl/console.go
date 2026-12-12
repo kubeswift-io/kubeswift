@@ -12,11 +12,13 @@ import (
 	"golang.org/x/term"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kubeswift-io/kubeswift/internal/cli"
 	"github.com/kubeswift-io/kubeswift/internal/scheme"
+	"github.com/kubeswift-io/kubeswift/internal/subresources"
 
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 )
@@ -66,7 +68,8 @@ var consoleCmd = &cobra.Command{
 	Short:        "Attach to VM serial console",
 	SilenceUsage: true,
 	Long: `Attach to the VM serial console for interactive keyboard access.
-Execs into the launcher pod and connects to the serial socket via socat.
+Goes through the API server (subresources.kubeswift.io, get swiftguests/console)
+when the cluster serves it; otherwise execs into the launcher pod.
 Requires the guest to be Running. Press Ctrl+O to detach (Ctrl+C goes to the guest in raw mode).`,
 	Example: `  swiftctl console sample
   swiftctl -n myns console my-guest`,
@@ -110,6 +113,12 @@ func runConsole(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("stdin is not a terminal; run swiftctl console from an interactive terminal (e.g. not piped)")
 	}
 
+	if cfg, err := subresourcesConfig(); err != nil {
+		return err
+	} else if cfg != nil {
+		return consoleViaAPI(ctx, cfg, ns, guestName)
+	}
+
 	serialSocket := "/var/lib/kubeswift/run/" + cli.GuestID(ns, guestName) + "/serial.sock"
 
 	clientset, err := kubernetes.NewForConfig(config)
@@ -119,8 +128,12 @@ func runConsole(cmd *cobra.Command, args []string) error {
 
 	// Wait for socket (up to 15s) then connect. CH creates the socket when the VM starts.
 	// If socket never appears: ensure swiftletd image was rebuilt with --serial socket= support.
-	// socat: raw mode for serial; crnl can corrupt binary/control chars from guest
-	waitAndSocat := fmt.Sprintf("for i in $(seq 1 15); do test -S %q && break; sleep 1; done; test -S %q || { echo 'serial socket not found at %s'; exit 1; }; exec socat -,raw,echo=0 UNIX-CONNECT:%s", serialSocket, serialSocket, serialSocket, serialSocket)
+	// No TTY: over a TTY the end of the exec's stdin never reaches socat as
+	// EOF, so a socat whose client had gone stayed attached to the serial
+	// socket (one client at a time) until the next console replaced it. Over
+	// a pipe it exits when the session ends. The local terminal is put in raw
+	// mode below, so bytes pass through unchanged.
+	waitAndSocat := fmt.Sprintf("for i in $(seq 1 15); do test -S %q && break; sleep 1; done; test -S %q || { echo 'serial socket not found at %s'; exit 1; }; exec socat - UNIX-CONNECT:%s", serialSocket, serialSocket, serialSocket, serialSocket)
 
 	req := clientset.CoreV1().RESTClient().Post().
 		Resource("pods").
@@ -133,7 +146,6 @@ func runConsole(cmd *cobra.Command, args []string) error {
 			Stdin:     true,
 			Stdout:    true,
 			Stderr:    true,
-			TTY:       true,
 		}, clientgoscheme.ParameterCodec)
 
 	exec, err := remotecommand.NewSPDYExecutor(config, "POST", req.URL())
@@ -167,20 +179,10 @@ func runConsole(cmd *cobra.Command, args []string) error {
 	// Wrap stdin to detect Ctrl+O (escape) for detach
 	stdin := &escapeReader{r: os.Stdin, cancel: cancel}
 
-	// TerminalSizeQueue for resize support (optional; nil is ok)
-	var sizeQueue remotecommand.TerminalSizeQueue
-	if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
-		if w, h, err := term.GetSize(fd); err == nil {
-			sizeQueue = &fixedSizeQueue{size: &remotecommand.TerminalSize{Width: uint16(w), Height: uint16(h)}}
-		}
-	}
-
 	streamErr := exec.StreamWithContext(ctx, remotecommand.StreamOptions{
-		Stdin:             stdin,
-		Stdout:            os.Stdout,
-		Stderr:            os.Stderr,
-		Tty:               true,
-		TerminalSizeQueue: sizeQueue,
+		Stdin:  stdin,
+		Stdout: os.Stdout,
+		Stderr: os.Stderr,
 	})
 	if streamErr != nil {
 		if ctx.Err() != nil {
@@ -189,5 +191,37 @@ func runConsole(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to attach to console: %w", streamErr)
 	}
 
+	return nil
+}
+
+// consoleViaAPI attaches through subresources.kubeswift.io.
+func consoleViaAPI(ctx context.Context, cfg *rest.Config, ns, guest string) error {
+	conn, err := subresources.Dial(ctx, cfg, ns, guest, "console", nil)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	fd := int(os.Stdin.Fd())
+	state, err := term.MakeRaw(fd)
+	if err != nil {
+		return fmt.Errorf("terminal raw mode: %w", err)
+	}
+	defer func() { _ = term.Restore(fd, state) }()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	go func() {
+		select {
+		case <-sigCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	if err := pipeUntil(ctx, conn, &escapeReader{r: os.Stdin, cancel: cancel}, os.Stdout); err != nil {
+		return fmt.Errorf("console: %w", err)
+	}
 	return nil
 }

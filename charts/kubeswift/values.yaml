@@ -499,6 +499,16 @@ ui:
 webhook:
   enabled: false
 
+# Aggregated API subresources.kubeswift.io: a SwiftGuest's serial console and
+# port-forward for users granted `get swiftguests/console` /
+# `get swiftguests/portforward` in that group (kubeswift-vm-editor has both).
+# swiftctl console, port-forward and ssh use it, so they need no pod exec into
+# the privileged launcher. Served by controller-manager with the webhook's
+# certificate, so it needs webhook.enabled (and cert-manager); without it,
+# swiftctl falls back to pod exec.
+subresources:
+  enabled: true
+
 # scopedLauncherRBAC — per-launcher-pod RBAC (#515), defence in depth.
 #
 # The controller ALWAYS creates a per-pod Role+RoleBinding granting a launcher
@@ -541,6 +551,14 @@ scopedLauncherRBAC:
 # admissionregistration.k8s.io/v1 ValidatingAdmissionPolicy (GA in k8s 1.30+);
 # on older clusters it is silently skipped and the namespace is a trust
 # boundary instead — see docs/security-audit.md.
+#
+# The same switch turns on kubeswift-launcher-pod-gate: once a launcher pod
+# exists, only the controller may change its spec, ephemeral containers or
+# *kubeswift.io/ labels and annotations (swiftletd executes the action
+# annotations on its pod), and the launcher itself only its status annotations.
+# It also turns on kubeswift-launcher-exec-gate, which acts only in namespaces
+# labelled kubeswift.io/launcher-isolation=enforced: exec, attach and
+# port-forward there are reserved for the controller and the gateway.
 #
 # Turn OFF only if you operate the workload namespaces as a trust boundary
 # already, or a policy engine of your own enforces the same rule.

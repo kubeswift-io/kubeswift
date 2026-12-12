@@ -275,6 +275,12 @@
         "enabled": {}
       }
     },
+    "subresources": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {}
+      }
+    },
     "scopedLauncherRBAC": {
       "additionalProperties": false,
       "properties": {

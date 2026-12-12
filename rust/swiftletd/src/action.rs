@@ -478,6 +478,57 @@ pub fn validate_loopback_url(url: &str) -> Result<(), String> {
     }
 }
 
+/// The port a plaintext migration destination listens on: the controller's
+/// `migrationListenPort` (internal/controller/swiftmigration). Change both
+/// together.
+pub const PLAINTEXT_MIGRATION_PORT: u16 = 6789;
+
+/// Validates a plaintext (no mTLS) migration send target. The controller
+/// writes exactly `tcp:<destination pod IP>:6789`; anything else (a `unix:`
+/// path, a host name, another port, a loopback or unspecified address) did
+/// not come from it and is refused. This narrows what a forged action can
+/// do; the launcher pod admission gate (kubeswift-launcher-pod-gate) is what
+/// keeps anyone but the controller from writing the action at all.
+pub fn validate_plaintext_url(url: &str) -> Result<(), String> {
+    let rest = url.strip_prefix("tcp:").ok_or_else(|| {
+        format!(
+            "plaintext migration: refusing target {:?}: want tcp:<destination pod IP>:{}",
+            url, PLAINTEXT_MIGRATION_PORT
+        )
+    })?;
+    // `ip:port`, `[v6]:port`, or the controller's unbracketed `v6:port`.
+    let addr: std::net::SocketAddr = rest
+        .parse()
+        .ok()
+        .or_else(|| {
+            let (host, port) = rest.rsplit_once(':')?;
+            Some(std::net::SocketAddr::new(
+                host.parse().ok()?,
+                port.parse().ok()?,
+            ))
+        })
+        .ok_or_else(|| {
+            format!(
+                "plaintext migration: refusing target {:?}: want tcp:<IP literal>:{}",
+                url, PLAINTEXT_MIGRATION_PORT
+            )
+        })?;
+    let ip = addr.ip();
+    if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+        return Err(format!(
+            "plaintext migration: refusing target {:?}: not a pod address",
+            url
+        ));
+    }
+    if addr.port() != PLAINTEXT_MIGRATION_PORT {
+        return Err(format!(
+            "plaintext migration: refusing target {:?}: port must be {}",
+            url, PLAINTEXT_MIGRATION_PORT
+        ));
+    }
+    Ok(())
+}
+
 /// Maps a snapshot-namespace verb string to an [`ActionKind`].
 fn parse_snapshot_verb(verb: &str) -> ActionKind {
     match verb {
@@ -1470,10 +1521,13 @@ async fn dispatch_migration_send(
     // "secured migration:" detail is NOT a connection_refused token, so the
     // controller does not retry it (it is a real rejection, not a sidecar-
     // not-ready race).
-    if secured_migration_mode() {
-        if let Err(e) = validate_loopback_url(&args.target_url) {
-            return Err(format!("send_migration: {}", e));
-        }
+    let checked = if secured_migration_mode() {
+        validate_loopback_url(&args.target_url)
+    } else {
+        validate_plaintext_url(&args.target_url)
+    };
+    if let Err(e) = checked {
+        return Err(format!("send_migration: {}", e));
     }
 
     log::info!(
@@ -4870,6 +4924,27 @@ mod tests {
     }
 
     // --- Phase 3c PR 4: secured-mode (mTLS) ----------------------------
+
+    #[test]
+    fn plaintext_url_accepts_only_the_controllers_shape() {
+        assert!(validate_plaintext_url("tcp:10.244.1.7:6789").is_ok());
+        assert!(validate_plaintext_url("tcp:[fd00::7]:6789").is_ok());
+        assert!(validate_plaintext_url("tcp:fd00::7:6789").is_ok());
+        for bad in [
+            "unix:/tmp/x.sock",
+            "tcp:attacker.example.com:6789",
+            "tcp:10.244.1.7:443",
+            "tcp:127.0.0.1:6789",
+            "tcp:0.0.0.0:6789",
+            "tcp:10.244.1.7",
+            "tcp:fd00::7:22",
+            "tcp:::1:6789",
+            "http://10.244.1.7:6789",
+            "",
+        ] {
+            assert!(validate_plaintext_url(bad).is_err(), "{bad} accepted");
+        }
+    }
 
     #[test]
     fn secured_from_recognises_truthy_values() {

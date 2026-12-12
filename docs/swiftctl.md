@@ -40,14 +40,18 @@ Attach to the VM serial console for interactive keyboard access.
 swiftctl console [guest-name]
 ```
 
-**How it works:** Execs into the launcher pod and runs `socat -,raw,echo=0 UNIX-CONNECT:<serial.sock>` for bidirectional access. Puts the local terminal in raw mode so keystrokes reach the guest immediately.
+**How it works:** Opens the guest's serial console through the API server
+(`subresources.kubeswift.io`, see [Console and SSH transport](#console-and-ssh-transport))
+and puts the local terminal in raw mode so keystrokes reach the guest
+immediately. On a cluster that does not serve that API, it execs into the
+launcher pod instead.
 
 **Detach:** Press **Ctrl+O** to detach. In raw mode, Ctrl+C is sent to the guest, not swiftctl.
 
 **Requirements:**
 - Guest must be `phase=Running`
 - Must run from an interactive terminal (not piped)
-- swiftletd image includes `socat`
+- `get swiftguests/console` in `subresources.kubeswift.io` (or `create pods/exec` on the fallback path)
 
 **Examples:**
 
@@ -58,33 +62,40 @@ swiftctl -n myns console my-guest
 
 **Troubleshooting:**
 - Blank console: wait 30–60s for Ubuntu to fully boot, then retry
-- No prompt: ensure `SwiftSeedProfile` includes `runcmd: [systemctl enable --now getty@ttyS0.service]`
+- No prompt: ensure `SwiftSeedProfile` starts a getty on the serial port (`serial-getty@ttyS0.service` on Ubuntu)
 - Socket not found: check `swiftctl debug sample` for serial socket status
 
 ---
 
 ### ssh
 
-SSH into the guest VM via the launcher pod.
+SSH into the guest VM with your local `ssh`.
 
 ```
-swiftctl ssh [guest-name]
+swiftctl ssh [guest-name] [-- command...]
 ```
 
-**How it works:** Reads `status.network.primaryIP`, execs into the launcher pod, writes the SSH key to a temp file, and runs `ssh -o StrictHostKeyChecking=no -i <key> <user>@<ip>`.
+**How it works:** Runs your local `ssh` with `swiftctl proxy <guest> 22` as its
+`ProxyCommand`, so the connection goes through the API server
+(`subresources.kubeswift.io`). Keys, agent, FIDO keys and `known_hosts` stay on
+your machine; the guest's host key is recorded as `<guest>.<namespace>.swiftguest`.
+On a cluster that does not serve that API (or with `--in-launcher`), it execs
+into the launcher pod and runs ssh there, as before.
 
 **Flags:**
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `-u`, `--user` | `kubeswift` | SSH username |
-| `-i`, `--identity` | `~/.ssh/id_rsa` | Path to SSH private key |
+| `-i`, `--identity` | `~/.ssh/id_rsa` | Path to SSH private key (local ssh: passed only when set) |
+| `--ssh-opt` | | Extra argument for the local ssh, repeatable (`--ssh-opt=-A`) |
+| `--in-launcher` | `false` | Run ssh inside the launcher pod (pod exec) |
 
 **Requirements:**
 - Guest must be `phase=Running`
 - `status.network.primaryIP` must be populated
 - SSH public key must be injected via SwiftSeedProfile `ssh_authorized_keys`
-- Must run from an interactive terminal
+- `get swiftguests/portforward` in `subresources.kubeswift.io` (or `create pods/exec` on the fallback path)
 
 **Examples:**
 
@@ -92,6 +103,32 @@ swiftctl ssh [guest-name]
 swiftctl ssh sample
 swiftctl ssh sample -u ubuntu -i ~/.ssh/mykey
 swiftctl -n myns ssh my-guest -u fedora
+swiftctl ssh sample -- uptime
+```
+
+---
+
+### port-forward
+
+Forward a local port to a port of the guest, through the API server.
+
+```
+swiftctl port-forward [guest-name] [LOCAL_PORT:]REMOTE_PORT [--address 127.0.0.1]
+```
+
+Needs `get swiftguests/portforward` in `subresources.kubeswift.io`.
+
+```bash
+swiftctl port-forward my-guest 8080:80
+```
+
+### proxy
+
+Connect stdin and stdout to a TCP port of the guest; made for `ssh -o ProxyCommand`.
+
+```bash
+ssh -o ProxyCommand='swiftctl -n myns proxy my-guest 22' \
+    -o HostKeyAlias=my-guest.myns.swiftguest kubeswift@my-guest
 ```
 
 ---
@@ -295,29 +332,27 @@ socat -,raw,echo=0 UNIX-CONNECT:/var/lib/kubeswift/run/default-sample/serial.soc
 
 Press Ctrl+C or type `exit` to leave the debug shell.
 
-## Console transport details
+## Console and SSH transport
 
-`swiftctl console` uses **exec + socat** for interactive serial console access. No port-forward, no websocket, no custom transport protocol.
+With the chart's `webhook.enabled` and `subresources.enabled` (the default once
+the webhook is on), controller-manager serves the aggregated API
+`subresources.kubeswift.io/v1alpha1` with two subresources of a SwiftGuest:
 
-1. swiftletd passes `--serial socket=<path>` to Cloud Hypervisor when launching
-2. Cloud Hypervisor creates a Unix socket at `/var/lib/kubeswift/run/<namespace>-<name>/serial.sock`
-3. swiftctl execs into the launcher pod and runs: `socat -,raw,echo=0 UNIX-CONNECT:<socket-path>`
-4. swiftctl puts the local terminal in raw mode (identical to `kubectl exec -it`) so all keystrokes reach the guest
+| Subresource | RBAC (group `subresources.kubeswift.io`) | Used by |
+|---|---|---|
+| `swiftguests/console` | `get swiftguests/console` | `swiftctl console` |
+| `swiftguests/portforward` (`?port=N`) | `get swiftguests/portforward` | `swiftctl ssh`, `port-forward`, `proxy` |
 
-For QEMU guests, the serial socket is created the same way via `-chardev socket,id=serial0,path=<path>,server=on,wait=off`.
+The API server authorizes the request and proxies it; controller-manager then
+connects to the guest's serial socket, or to `<primaryIP>:<port>` from the
+launcher, which sits on the guest's bridge. Users need no `pods/exec` into the
+launcher, which runs privileged (exec there is root on the node).
+`kubeswift-vm-editor` grants both subresources. The guest needs no open port,
+Service or load balancer.
 
-**Clusters that restrict `pods/exec` do not support console access.** Use SSH via cloud-init as an alternative.
-
-## SSH transport details
-
-`swiftctl ssh` does not require open ports, load balancers, or NodePort services. It routes through the Kubernetes exec API:
-
-1. Reads `status.network.primaryIP` from the SwiftGuest
-2. Execs into the launcher pod (same container that runs the hypervisor)
-3. The launcher pod is on the same bridge network as the guest (br0/tap0)
-4. SSH connects from launcher pod to guest IP, giving full bidirectional interactive access
-
-The SSH key is written to a temp file inside the exec session and removed after SSH exits.
+On a cluster without the API, `console` and `ssh` exec into the launcher pod
+(`create pods/exec`), the way they did before; `port-forward` and `proxy` need
+the API.
 
 ## Exit codes
 
