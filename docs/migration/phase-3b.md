@@ -252,5 +252,5 @@ live-migrate at all (GPU, ReadWriteOnce or Filesystem disks, `sharedBaseDisk`,
 node-local virtio devices, `spec.migration.enabled: false`). A hot-plugged volume
 does not count: detach it and the guest can move.
 
-To update guests as nodes are drained, set `migration.drain.launcher`; see
-[Phase 4](phase-4.md#per-guest-drain-policy).
+Node drains update guests this way by default (`migration.drain.launcher`);
+see [Phase 4](phase-4.md#per-guest-drain-policy).

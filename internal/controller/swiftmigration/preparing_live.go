@@ -15,6 +15,7 @@ import (
 	"github.com/kubeswift-io/kubeswift/internal/controller/migrationcert"
 	"github.com/kubeswift-io/kubeswift/internal/controller/swiftguest"
 	"github.com/kubeswift-io/kubeswift/internal/hotplug"
+	"github.com/kubeswift-io/kubeswift/internal/launcherns"
 )
 
 // preparingLiveReadyBudget is the wall-clock window for the dst pod
@@ -226,6 +227,9 @@ func (r *SwiftMigrationReconciler) handlePreparingLive(
 			dst.Annotations[hotplug.AnnotationVolumes] = hotplugSet
 		}
 		setPhaseDetail(status, phaseDetailLivePreparingCreating)
+		if nsErr := launcherns.Ensure(ctx, r.Client, dst.Namespace); nsErr != nil {
+			return phaseTransient(nsErr)
+		}
 		if createErr := r.Create(ctx, dst); createErr != nil {
 			// AlreadyExists: race between our Get above and another
 			// reconcile creating the pod. Treat as success — the next

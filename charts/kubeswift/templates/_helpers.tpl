@@ -138,3 +138,14 @@ and the pod-mode admission policy must name the same string.
 {{- define "kubeswift.sandboxMaterializeImage" -}}
 {{ .Values.sandboxMaterialize.image.registry }}/sandbox-materialize:{{ include "kubeswift.imageTag" (dict "tag" .Values.sandboxMaterialize.image.tag "appVersion" .Chart.AppVersion) }}
 {{- end }}
+
+{{/*
+"true" when the controller labels launcher namespaces for the launcher exec
+gate (launcherSAGate.labelLauncherNamespaces). Needs the gate itself, which
+needs ValidatingAdmissionPolicy (Kubernetes 1.30+).
+*/}}
+{{- define "kubeswift.labelLauncherNamespaces" -}}
+{{- if and .Values.launcherSAGate.enabled .Values.launcherSAGate.labelLauncherNamespaces (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") -}}
+true
+{{- end -}}
+{{- end }}

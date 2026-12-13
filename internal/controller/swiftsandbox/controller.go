@@ -30,6 +30,7 @@ import (
 	sandboxv1alpha1 "github.com/kubeswift-io/kubeswift/api/sandbox/v1alpha1"
 	swiftv1alpha1 "github.com/kubeswift-io/kubeswift/api/swift/v1alpha1"
 	"github.com/kubeswift-io/kubeswift/internal/controller/swiftguest"
+	"github.com/kubeswift-io/kubeswift/internal/launcherns"
 	"github.com/kubeswift-io/kubeswift/internal/metrics"
 	"github.com/kubeswift-io/kubeswift/internal/namespaces"
 	"github.com/kubeswift-io/kubeswift/internal/runtimeintent"
@@ -564,6 +565,9 @@ func (r *SwiftSandboxReconciler) createLaunch(ctx context.Context, sb *sandboxv1
 		phase, phaseMsg = sandboxv1alpha1.SwiftSandboxResuming, "restoring on node "+sb.Status.SuspendedState.NodeName
 	}
 	if _, err := r.setPhase(ctx, sb, phase, phaseMsg); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := launcherns.Ensure(ctx, r.Client, pod.Namespace); err != nil {
 		return ctrl.Result{}, err
 	}
 	if err := r.Create(ctx, pod); apierrors.IsAlreadyExists(err) {
