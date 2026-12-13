@@ -4,6 +4,49 @@ All notable changes to KubeSwift are documented here.
 
 ---
 
+## [v0.34.0] — 2026-12-13
+
+Node drains now move guests to the current launcher, and the controller can put
+the namespaces that run launchers under the launcher exec gate.
+
+### Upgrade
+
+- **Behaviour change: drains upgrade launchers.** `migration.drain.launcher` now
+  defaults to `UpgradeIfCompatible` (was `Keep`), and so does the controller's
+  `--drain-launcher` flag. A drain's live migrations carry each guest to the
+  current launcher (swiftletd and Cloud Hypervisor) when Cloud Hypervisor can
+  receive it, and keep its own launcher otherwise (`LauncherUpgrade` condition,
+  `LauncherKept` event). Set `migration.drain.launcher: Keep` to keep the old
+  behaviour. Migrations you create yourself are unchanged: the SwiftMigration
+  field still defaults to `Keep`.
+- No CRD changed. No launcher restarts. As after every chart upgrade, guests on an
+  earlier launcher report `LauncherUpToDate=False`.
+- One new chart value, `launcherSAGate.labelLauncherNamespaces`, off by default.
+  Nothing changes unless you turn it on.
+- Twelve images, as in v0.33.3.
+
+### Added
+
+- `launcherSAGate.labelLauncherNamespaces` (#1074). When on, the controller labels
+  every namespace that runs a launcher `kubeswift.io/launcher-isolation=enforced`
+  before it creates the first launcher there, and the namespaces that already run
+  one. That puts them under `kubeswift-launcher-exec-gate`: only KubeSwift may
+  exec, attach or port-forward into any of their pods. A namespace that already
+  carries the label, with any value, is left alone, so
+  `kubeswift.io/launcher-isolation=disabled` opts out. The controller gets
+  `namespaces: patch`, and the new policy `kubeswift-controller-namespace-gate`
+  lets it use that only to add this label. Guest console, ssh and port-forward
+  keep working through `subresources.kubeswift.io`; `swiftctl sandbox exec`,
+  `swiftctl sandbox attach` and `swiftctl debug` still use pod exec and stop
+  working in an enforced namespace, which is why the value is off by default.
+  Chart only: the kustomize manifests do not turn it on.
+
+### Changed
+
+- `migration.drain.launcher` and `--drain-launcher` default to
+  `UpgradeIfCompatible` (#1074). See
+  [Per-guest drain policy](docs/migration/phase-4.md#per-guest-drain-policy).
+
 ## [v0.33.3] — 2026-12-12
 
 Keeps KubeSwift's eviction webhook from holding up evictions of unrelated pods.
