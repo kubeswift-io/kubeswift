@@ -118,7 +118,7 @@ each to the per-snapshot upload/download Job.
 |---|---|---|
 | `migrationStunnel.image.registry` / `.tag` | mTLS sidecar image (injected when `migration.mtls.enabled`) | `ghcr.io/kubeswift-io/kubeswift` / `latest` |
 | `migration.mtls.enabled` | Provision a per-namespace cert-manager PKI and run the controller with `--migration-mtls-enabled` (per-node leaf certs). Requires cert-manager | `false` |
-| `migration.drain.launcher` | What a node drain's live migrations do with a guest's launcher (swiftletd and Cloud Hypervisor). `Keep`: the guest stays on the one it runs. `UpgradeIfCompatible`: it moves to the current one, or keeps its own when Cloud Hypervisor cannot carry it across | `Keep` |
+| `migration.drain.launcher` | What a node drain's live migrations do with a guest's launcher (swiftletd and Cloud Hypervisor). `UpgradeIfCompatible`: it moves to the current one, or keeps its own when Cloud Hypervisor cannot carry it across. `Keep`: the guest stays on the one it runs | `UpgradeIfCompatible` |
 
 ### GPU
 
@@ -220,6 +220,7 @@ point `ui.gateway.url` at an externally reachable gateway).
 | `swiftGuest.volumeHotplug.kubeletRootDir` | kubelet's `--root-dir` on the nodes that run guests | `/var/lib/kubelet` |
 | `swiftGuest.sharedBaseDisk.poolSize` | Size of the thin pool a node creates for shared-base root disks (`SwiftGuestClass.sharedBaseDisk: true`). Preallocated, and only on nodes labelled `kubeswift.io/basedisk-node=true`; sizes a pool at creation only | `40Gi` |
 | `launcherSAGate.enabled` | Refuse any Pod, legacy token Secret or TokenRequest for a launcher ServiceAccount unless the KubeSwift controller (or, for a TokenRequest, the kubelet) makes it. **Closes a privilege escalation — see below before disabling** | `true` |
+| `launcherSAGate.labelLauncherNamespaces` | Label every namespace that runs a launcher `kubeswift.io/launcher-isolation=enforced`, which puts it under the launcher exec gate (exec, attach and port-forward into any of its pods reserved for KubeSwift). A namespace already labelled, with any value, is left alone (`disabled` opts out). Breaks `swiftctl sandbox exec`/`attach` and `swiftctl debug` there; guest console, ssh and port-forward keep working through `subresources.kubeswift.io` | `false` |
 | `launcherSAGate.guestServiceAccountName` | Guest launcher SA the gate protects. Must match what the controller stamps | `kubeswift-launcher` |
 | `launcherSAGate.sandboxServiceAccountName` | Sandbox launcher SA the gate protects, and the prefix of every sandbox launcher pod's own SA (`<name>-<pod>`), which the gate protects too | `kubeswift-sandbox-launcher` |
 | `sandboxPolicy.enabled` | Sandbox policy pack: ValidatingAdmissionPolicies for SwiftSandboxes and SwiftSandboxPools in namespaces labelled `kubeswift.io/sandbox-policy=enforced` ([docs](../../docs/sandbox/policy.md)). Kubernetes 1.30+ | `false` |

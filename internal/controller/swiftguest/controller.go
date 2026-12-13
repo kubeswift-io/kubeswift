@@ -24,6 +24,7 @@ import (
 	imagev1alpha1 "github.com/kubeswift-io/kubeswift/api/image/v1alpha1"
 	swiftv1alpha1 "github.com/kubeswift-io/kubeswift/api/swift/v1alpha1"
 	"github.com/kubeswift-io/kubeswift/internal/imageref"
+	"github.com/kubeswift-io/kubeswift/internal/launcherns"
 	"github.com/kubeswift-io/kubeswift/internal/metrics"
 	"github.com/kubeswift-io/kubeswift/internal/namespaces"
 	"github.com/kubeswift-io/kubeswift/internal/resolved"
@@ -888,6 +889,9 @@ func (r *SwiftGuestReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 		// now cleared) resolves it via canonicalPodName and maps status.
 		// Without this, every offline-after-live migration logs a spurious
 		// ERROR-level "already exists" line even though it succeeds.
+		if err := launcherns.Ensure(ctx, r.Client, desiredPod.Namespace); err != nil {
+			return ctrl.Result{}, err
+		}
 		if err := r.Create(ctx, desiredPod); err != nil && !apierrors.IsAlreadyExists(err) {
 			return ctrl.Result{}, err
 		}

@@ -1,0 +1,82 @@
+{{- if include "kubeswift.labelLauncherNamespaces" . }}
+# launcherSAGate.labelLauncherNamespaces: the controller labels every namespace
+# that runs a launcher kubeswift.io/launcher-isolation=enforced, which puts it
+# under kubeswift-launcher-exec-gate (webhook/launcher-sa-policy.yaml). It needs
+# namespaces: patch for that, and kubeswift-controller-namespace-gate holds the
+# grant to that one label. Chart only: the kustomize manifests (config/) run
+# the controller without --launcher-namespace-isolation.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: kubeswift-controller-launcher-namespaces
+  labels:
+    app.kubernetes.io/name: kubeswift
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kubeswift-controller-launcher-namespaces
+  labels:
+    app.kubernetes.io/name: kubeswift
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kubeswift-controller-launcher-namespaces
+subjects:
+  - kind: ServiceAccount
+    name: controller-manager
+    namespace: {{ .Values.namespace }}
+---
+# The controller may change a namespace only by adding
+# kubeswift.io/launcher-isolation=enforced: every other label, the
+# annotations, finalizers and owner references must stay as they were.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: kubeswift-controller-namespace-gate
+  labels:
+    app.kubernetes.io/name: kubeswift
+    app.kubernetes.io/component: admission-policy
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["namespaces"]
+  matchConditions:
+    - name: controller
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:{{ .Values.namespace }}:controller-manager'
+  validations:
+    - expression: >-
+        oldObject.metadata.?labels.orValue({}).all(k,
+          k in object.metadata.?labels.orValue({}) &&
+          object.metadata.labels[k] == oldObject.metadata.labels[k]) &&
+        object.metadata.?labels.orValue({}).all(k,
+          k in oldObject.metadata.?labels.orValue({}) ||
+          (k == 'kubeswift.io/launcher-isolation' && object.metadata.labels[k] == 'enforced')) &&
+        object.metadata.?annotations.orValue({}) == oldObject.metadata.?annotations.orValue({}) &&
+        object.metadata.?finalizers.orValue([]) == oldObject.metadata.?finalizers.orValue([]) &&
+        object.metadata.?ownerReferences.orValue([]) == oldObject.metadata.?ownerReferences.orValue([])
+      message: >-
+        the KubeSwift controller may change a namespace only by adding
+        kubeswift.io/launcher-isolation=enforced
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: kubeswift-controller-namespace-gate
+  labels:
+    app.kubernetes.io/name: kubeswift
+    app.kubernetes.io/component: admission-policy
+spec:
+  policyName: kubeswift-controller-namespace-gate
+  validationActions: [Deny]
+{{- end }}

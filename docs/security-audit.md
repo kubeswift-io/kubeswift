@@ -616,7 +616,14 @@ Practically:
   and the gateway may exec, attach or port-forward into any pod, each still
   held to its own commands by its own gate. The chart labels the pod-mode
   namespace. Label the namespaces that run only KubeSwift workloads; users
-  then reach consoles through KubeSwift, not pod exec.
+  then reach consoles through KubeSwift, not pod exec. With
+  `launcherSAGate.labelLauncherNamespaces: true` (off by default) the
+  controller labels every namespace before it creates a launcher there, and
+  the ones that already run launchers; a namespace already labelled, with
+  any value, is left alone (`disabled` opts out). That grants it
+  `namespaces: patch`, which `kubeswift-controller-namespace-gate` holds to
+  adding this one label. `swiftctl sandbox exec`/`attach` and `swiftctl
+  debug` still use pod exec, so they stop working in an enforced namespace.
 - **Console and SSH without pod exec.** `swiftctl console`, `ssh`,
   `port-forward` and `proxy` go through the aggregated API
   `subresources.kubeswift.io` (`get swiftguests/console`,

@@ -572,6 +572,18 @@ scopedLauncherRBAC:
 # already, or a policy engine of your own enforces the same rule.
 launcherSAGate:
   enabled: true
+  # The controller labels every namespace that runs a launcher pod
+  # kubeswift.io/launcher-isolation=enforced (before its first launcher, and
+  # at startup for the ones already running), which puts it under
+  # kubeswift-launcher-exec-gate. A namespace already labelled, with any
+  # value, is left alone: =disabled opts it out. Off by default: in an
+  # enforced namespace nobody but KubeSwift may exec, attach or port-forward
+  # into ANY pod, and swiftctl sandbox exec/attach and swiftctl debug still
+  # use pod exec. Guest console, ssh and port-forward go through
+  # subresources.kubeswift.io and keep working. Grants the controller
+  # namespaces: patch, held to this one label by
+  # kubeswift-controller-namespace-gate.
+  labelLauncherNamespaces: false
   # Must match the constants the controller stamps on launcher pods
   # (internal/controller/swiftguest/rbac.go). Change both together or the gate
   # protects a ServiceAccount nothing uses while the real one stays open.
@@ -664,12 +676,13 @@ migration:
     enabled: false
 
   # Node drain. A chart upgrade leaves running guests on the launcher
-  # (swiftletd and Cloud Hypervisor) they started with, and by default a drain
-  # moves them without changing that. UpgradeIfCompatible makes a drain's live
-  # migrations carry each guest to the current launcher too; a guest that
-  # Cloud Hypervisor cannot carry across keeps its launcher and still moves.
+  # (swiftletd and Cloud Hypervisor) they started with. UpgradeIfCompatible
+  # (the default since v0.34.0) makes a drain's live migrations carry each
+  # guest to the current launcher too; a guest that Cloud Hypervisor cannot
+  # carry across keeps its launcher and still moves. Keep moves guests without
+  # changing their launcher.
   drain:
-    launcher: Keep   # Keep | UpgradeIfCompatible
+    launcher: UpgradeIfCompatible   # UpgradeIfCompatible | Keep
 
 # SwiftGuest admission policy.
 swiftGuest:

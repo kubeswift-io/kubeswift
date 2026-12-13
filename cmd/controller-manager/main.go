@@ -46,6 +46,7 @@ import (
 	"github.com/kubeswift-io/kubeswift/internal/controller/swiftstoragelocation"
 	"github.com/kubeswift-io/kubeswift/internal/controller/swiftvolumeattachment"
 	"github.com/kubeswift-io/kubeswift/internal/hotplug"
+	"github.com/kubeswift-io/kubeswift/internal/launcherns"
 	kubeswiftmetrics "github.com/kubeswift-io/kubeswift/internal/metrics"
 	"github.com/kubeswift-io/kubeswift/internal/sandbox/materialize"
 	"github.com/kubeswift-io/kubeswift/internal/sandbox/podmode"
@@ -94,9 +95,13 @@ func main() {
 	webhookEnabled := flag.Bool("webhook-enabled", false, "Enable admission webhooks (requires TLS certs)")
 	podModeEnabled := flag.Bool("pod-mode-enabled", false, "Run Pods that name the kubeswift-microvm RuntimeClass in microVMs (pod mode): the stand-in controller, and with --webhook-enabled the pod-mode webhook")
 	podModeNamespace := flag.String("pod-mode-namespace", "kubeswift-sandboxes", "Namespace that holds every pod-mode SwiftSandbox and launcher")
-	drainLauncher := flag.String("drain-launcher", "Keep",
+	drainLauncher := flag.String("drain-launcher", "UpgradeIfCompatible",
 		"Launcher a node drain's live migrations give the guest: Keep (the one it runs) or UpgradeIfCompatible "+
 			"(the current one when Cloud Hypervisor can carry the guest across, else Keep)")
+	launcherNamespaceIsolation := flag.Bool("launcher-namespace-isolation", false,
+		"Label every namespace that runs a launcher pod kubeswift.io/launcher-isolation=enforced, which puts it under "+
+			"kubeswift-launcher-exec-gate (exec, attach and port-forward into its pods reserved for KubeSwift). "+
+			"A namespace that already carries the label, with any value, is left alone: =disabled opts out.")
 	migrationMTLSEnabled := flag.Bool("migration-mtls-enabled", false, "Enable the live-migration mTLS cert provisioner (Phase 3c; requires cert-manager)")
 	leaderElect := flag.Bool("leader-elect", false, "Enable leader election for controller manager")
 	scopedLauncherRBAC := flag.Bool("scoped-launcher-rbac", false,
@@ -618,6 +623,18 @@ func main() {
 	}).SetupWithManager(mgr); err != nil {
 		klog.ErrorS(err, "unable to create SwiftSandboxPool controller")
 		os.Exit(1)
+	}
+
+	// Launcher exec gate, on by default in the chart since v0.34.0: the
+	// launcher controllers label a namespace before its first launcher
+	// (launcherns.Ensure), and this controller labels the namespaces of the
+	// launchers that already run.
+	launcherns.SetEnabled(*launcherNamespaceIsolation)
+	if *launcherNamespaceIsolation {
+		if err = (&launcherns.Reconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+			klog.ErrorS(err, "unable to create launcher-namespace controller")
+			os.Exit(1)
+		}
 	}
 
 	// Phase 4 drain controller: the "controller creates" half of drain

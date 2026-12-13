@@ -292,6 +292,7 @@
       "additionalProperties": false,
       "properties": {
         "enabled": {},
+        "labelLauncherNamespaces": { "type": "boolean" },
         "guestServiceAccountName": {},
         "sandboxServiceAccountName": {}
       }
@@ -353,7 +354,7 @@
           "additionalProperties": false,
           "properties": {
             "launcher": {
-              "enum": ["Keep", "UpgradeIfCompatible"]
+              "enum": ["UpgradeIfCompatible", "Keep"]
             }
           }
         },

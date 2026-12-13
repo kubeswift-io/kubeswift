@@ -148,6 +148,9 @@ spec:
             {{- with (.Values.migration.drain).launcher }}
             - --drain-launcher={{ . }}
             {{- end }}
+            {{- if include "kubeswift.labelLauncherNamespaces" . }}
+            - --launcher-namespace-isolation=true
+            {{- end }}
             {{- if .Values.sandboxMaterialize.podMode.enabled }}
             - --pod-mode-enabled=true
             - --pod-mode-namespace={{ .Values.sandboxMaterialize.podMode.namespace }}

@@ -37,12 +37,12 @@ Set `spec.migration.drainPolicy` on a SwiftGuest (default `Migrate`):
 | `LiveMigrate` | live only; if the guest can't live-migrate (GPU, or non-live-capable storage), **deny the drain** rather than incur downtime. |
 | `Block` | always **deny the drain**; handle the guest manually. |
 
-By default a drain moves a guest on the launcher it runs. With the chart value
-`migration.drain.launcher: UpgradeIfCompatible`, a drain's live migrations also
-carry each guest to the current launcher (swiftletd and Cloud Hypervisor). A
-guest that Cloud Hypervisor cannot carry across keeps its launcher and still
-moves; the SwiftMigration's `LauncherUpgrade` condition and a `LauncherKept`
-event say why.
+A drain's live migrations also carry each guest to the current launcher
+(swiftletd and Cloud Hypervisor): chart value `migration.drain.launcher:
+UpgradeIfCompatible`, the default since v0.34.0. A guest that Cloud Hypervisor
+cannot carry across keeps its launcher and still moves; the SwiftMigration's
+`LauncherUpgrade` condition and a `LauncherKept` event say why. Set
+`migration.drain.launcher: Keep` to move guests on the launcher they run.
 
 A drain sends guests only to Ready, uncordoned nodes without a `NoSchedule` or
 `NoExecute` taint.
