@@ -72,6 +72,15 @@ const PodAnnotationEgress = "kubeswift.io/egress-cluster-reachable"
 // readiness instead of swiftletd's annotations.
 const PodAnnotationPrimaryUDNIface = "kubeswift.io/primary-udn-interface"
 
+// PodAnnotationPrimaryL2Only marks a launcher pod whose guest's primary interface
+// (the value) is on a bridge NAD with no IPAM. The launcher never learns the
+// guest's address, so nothing may wait for one.
+const PodAnnotationPrimaryL2Only = "kubeswift.io/primary-l2-only"
+
+// ReasonExternallyAddressed is the NetworkReady reason of such a guest once it
+// runs: its addresses come from the attached network or from the guest itself.
+const ReasonExternallyAddressed = "ExternallyAddressed"
+
 // OVNPodNetworksAnnotation is OVN-Kubernetes' status annotation carrying each attached
 // network's IP/MAC/routes. For a Model A pod the guest's IP is the entry that is NOT
 // the cluster default network ("default", role infrastructure-locked).

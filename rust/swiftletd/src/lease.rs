@@ -334,6 +334,57 @@ fn report_secondary_lease(
     log::warn!("secondary_lease_not_seen; the secondary interface is reported without an address");
 }
 
+/// For a guest whose primary NIC is on an L2-only network: report its NICs with
+/// their MACs (an operator needs the MAC for a DHCP reservation) but no primary
+/// address, then a secondary NAD NIC's address once leased.
+pub fn spawn_l2_only_report(
+    lease_path: std::path::PathBuf,
+    namespace: String,
+    pod_name: String,
+    nics: Vec<crate::intent::NICIntent>,
+) {
+    thread::spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            log::error!("failed to create runtime for the interface report");
+            return;
+        };
+        for _ in 0..LEASE_POLL_ATTEMPTS_DEFAULT {
+            let patched = rt.block_on(async {
+                let client = crate::kube_client::create_client()
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let none = std::collections::HashMap::new();
+                patch_pod_annotation(&client, &namespace, &pod_name, "", Some(&nics), &none, None)
+                    .await
+                    .map_err(|e| e.to_string())
+            });
+            match patched {
+                Ok(()) => {
+                    log::info!("l2_only_interfaces_reported");
+                    let secondary = read_secondary_leases(&lease_path);
+                    if awaits_secondary_lease(&lease_path, Some(&nics), &secondary) {
+                        report_secondary_lease(
+                            &lease_path,
+                            &rt,
+                            &namespace,
+                            &pod_name,
+                            "",
+                            Some(&nics),
+                            None,
+                        );
+                    }
+                    return;
+                }
+                Err(e) => log::warn!("l2_only_interfaces_report_failed (will retry): {}", e),
+            }
+            thread::sleep(Duration::from_secs(2));
+        }
+    });
+}
+
 /// Build the interfaces JSON for pod annotation.
 /// Includes the primary NIC with its discovered IP, plus any secondary NICs
 /// with their MACs, and a secondary NAD NIC's address once its dnsmasq has
@@ -348,7 +399,9 @@ fn build_interfaces_json(
             let entries: Vec<serde_json::Value> = nics
                 .iter()
                 .map(|n| {
-                    if n.primary {
+                    if n.primary && ip.is_empty() {
+                        json!({"name": n.name, "mac": n.mac})
+                    } else if n.primary {
                         json!({"name": n.name, "mac": n.mac, "ip": ip})
                     } else if n.is_sriov() {
                         // SR-IOV: no MAC from controller, no DHCP IP discovery.
@@ -382,7 +435,9 @@ async fn patch_pod_annotation(
 
     let api: Api<k8s_openapi::api::core::v1::Pod> = Api::namespaced(client.clone(), namespace);
     let mut annotations = std::collections::BTreeMap::new();
-    annotations.insert(ANNOTATION_GUEST_IP.to_string(), ip.to_string());
+    if !ip.is_empty() {
+        annotations.insert(ANNOTATION_GUEST_IP.to_string(), ip.to_string());
+    }
     annotations.insert(ANNOTATION_GUEST_INTERFACES.to_string(), interfaces_json);
     if let Some(e) = egress {
         annotations.insert(ANNOTATION_EGRESS.to_string(), e.to_string());
@@ -534,4 +589,20 @@ mod tests {
     // synchronisation harness — disproportionate scaffolding for the
     // bug surface area. The structural fix (`if patched { return; }`
     // gate) is small enough for a code-review-bound contract.
+
+    #[test]
+    fn interfaces_json_l2_only_primary_has_a_mac_and_no_ip() {
+        let nics: Vec<crate::intent::NICIntent> = serde_json::from_str(
+            r#"[{"name":"lan","mac":"52:54:00:aa:bb:01","primary":true,"l2Only":true,"multusInterface":"net1"}]"#,
+        )
+        .unwrap();
+        assert!(nics[0].l2_only);
+        let v: serde_json::Value = serde_json::from_str(&build_interfaces_json(
+            "",
+            Some(&nics),
+            &std::collections::HashMap::new(),
+        ))
+        .unwrap();
+        assert_eq!(v, json!([{"name": "lan", "mac": "52:54:00:aa:bb:01"}]));
+    }
 }

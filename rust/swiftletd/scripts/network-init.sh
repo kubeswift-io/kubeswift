@@ -593,7 +593,7 @@ setup_primary_nad_nic() {
 
     nad_cidr=$(ip -4 addr show "$multus_iface" 2>/dev/null | awk '/inet /{print $2; exit}')
     if [ -z "$nad_cidr" ]; then
-        echo "ERROR: primary NAD interface $multus_iface has no IPv4 address (NAD IPAM did not assign one)" >&2
+        echo "ERROR: primary NAD interface $multus_iface has no IPv4 address (NAD IPAM did not assign one). Only a bridge NAD with no ipam section is treated as L2-only" >&2
         exit 1
     fi
     nad_ip="${nad_cidr%/*}"
@@ -662,6 +662,61 @@ setup_primary_nad_nic() {
     ip addr add "$helper/$nad_prefix" dev "$bridge" 2>/dev/null || true
 
     echo "Primary NIC on NAD: $bridge bridges $multus_iface to $tap; guest IP=$nad_ip/$nad_prefix gw=$nad_gw (helper $helper)"
+}
+
+# setup_primary_l2_only_nic -- the primary rides a bridge NAD with no IPAM (the
+# controller marks the NIC l2Only). Bridge it to the tap and stay out of the way:
+# the network's own DHCP server and router, or the guest, supply the addresses, so
+# no address, dnsmasq or NAT here. The marker tells the launcher entrypoint.
+#
+# The pod must not become a host on that network either. IPv6 is off on the
+# Multus interface, bridge and tap (router advertisements would give the
+# privileged launcher an address there), ARP answers for the pod's own addresses
+# are off, and traffic from the bridge to or through the pod is dropped.
+# Multicast snooping is off: with no querier it would drop the neighbor
+# discovery and mDNS the guest depends on.
+setup_primary_l2_only_nic() {
+    bridge="$1"; tap="$2"; multus_iface="$3"; guest_mac="$4"
+
+    attempts=0
+    while [ $attempts -lt 30 ]; do
+        ip link show "$multus_iface" >/dev/null 2>&1 && break
+        sleep 1; attempts=$((attempts + 1))
+    done
+    if ! ip link show "$multus_iface" >/dev/null 2>&1; then
+        echo "ERROR: primary NAD interface $multus_iface not found after 30s" >&2
+        exit 1
+    fi
+    mtu=$(cat "/sys/class/net/$multus_iface/mtu")
+
+    ip link add "$bridge" type bridge stp_state 0 mcast_snooping 0
+    ip tuntap add dev "$tap" mode tap
+    ip link set "$tap" mtu "$mtu"
+    for dev in "$multus_iface" "$bridge" "$tap"; do
+        # Absent when the node has IPv6 disabled.
+        if [ -e "/proc/sys/net/ipv6/conf/$dev/disable_ipv6" ]; then
+            echo 1 > "/proc/sys/net/ipv6/conf/$dev/disable_ipv6"
+        fi
+        echo 8 > "/proc/sys/net/ipv4/conf/$dev/arp_ignore"
+    done
+    iptables -I INPUT -i "$bridge" -j DROP
+    iptables -I FORWARD -i "$bridge" ! -o "$bridge" -j DROP
+
+    # A NIC with the guest's own MAC would shadow the tap in the bridge's table
+    # (see setup_primary_nad_nic).
+    if [ "$(cat "/sys/class/net/$multus_iface/address")" = "$guest_mac" ]; then
+        ip link set "$multus_iface" down
+        ip link set "$multus_iface" address "0a:${guest_mac#*:}"
+    fi
+    ip link set "$tap" master "$bridge"
+    ip link set "$multus_iface" master "$bridge"
+    ip link set "$bridge" up
+    ip link set "$tap" up
+    ip link set "$multus_iface" up
+
+    rd=$(guest_run_dir); mkdir -p "$rd"
+    : > "$rd/primary-l2-only"
+    echo "Primary NIC on L2-only NAD: $bridge bridges $multus_iface to $tap (mtu $mtu); addressing is left to the network and the guest"
 }
 
 # setup_primary_udn_nic -- multi-node L2, guest on the namespace PRIMARY OVN-K UDN
@@ -822,8 +877,9 @@ for nic in nics:
     bridge = nic.get('bridge', '')
     mac = nic.get('mac', '')
     gateway = nic.get('gateway', '')
-    print(f\"{nic_type}|{tap}|{bridge}|{primary}|{multus}|{mac}|{nic['name']}|{gateway}\")
-" | while IFS='|' read -r nic_type tap bridge primary multus mac name gateway; do
+    l2only = '1' if nic.get('l2Only', False) else '0'
+    print(f\"{nic_type}|{tap}|{bridge}|{primary}|{multus}|{mac}|{nic['name']}|{gateway}|{l2only}\")
+" | while IFS='|' read -r nic_type tap bridge primary multus mac name gateway l2only; do
         if [ "$nic_type" = "sriov" ]; then
             echo "Skipping SR-IOV interface $name -- VFIO passthrough handled by swiftletd"
             continue
@@ -835,7 +891,9 @@ for nic in nics:
             echo "Skipping vhost-user interface $name -- backend datapath handled by swiftletd"
             continue
         fi
-        if [ "$primary" = "1" ] && [ -n "$multus" ]; then
+        if [ "$l2only" = "1" ]; then
+            setup_primary_l2_only_nic "$bridge" "$tap" "$multus" "$mac"
+        elif [ "$primary" = "1" ] && [ -n "$multus" ]; then
             # Primary-on-NAD (multi-node L2): the primary rides a Multus NAD
             # instead of the node-local bridge.
             setup_primary_nad_nic "$bridge" "$tap" "$multus" "$mac" "$gateway"

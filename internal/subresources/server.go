@@ -28,6 +28,7 @@ import (
 	"github.com/gorilla/websocket"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -394,6 +395,9 @@ func (s *Server) launcherPod(ctx context.Context, guest *swiftv1alpha1.SwiftGues
 
 // GuestIP is the guest's primary IPv4 address as the launcher reaches it.
 func GuestIP(guest *swiftv1alpha1.SwiftGuest) (netip.Addr, error) {
+	if c := apimeta.FindStatusCondition(guest.Status.Conditions, swiftv1alpha1.ConditionNetworkReady); c != nil && c.Reason == "ExternallyAddressed" {
+		return netip.Addr{}, fmt.Errorf("guest %s/%s is on an L2-only network and its address is unknown to KubeSwift; connect to it on that network", guest.Namespace, guest.Name)
+	}
 	if guest.Status.Network == nil || guest.Status.Network.PrimaryIP == "" {
 		return netip.Addr{}, fmt.Errorf("guest %s/%s has no primary IP yet", guest.Namespace, guest.Name)
 	}

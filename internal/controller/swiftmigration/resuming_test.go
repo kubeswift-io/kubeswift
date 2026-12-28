@@ -14,6 +14,7 @@ import (
 
 	migrationv1alpha1 "github.com/kubeswift-io/kubeswift/api/migration/v1alpha1"
 	swiftv1alpha1 "github.com/kubeswift-io/kubeswift/api/swift/v1alpha1"
+	"github.com/kubeswift-io/kubeswift/internal/controller/swiftguest"
 )
 
 // readyDstPod builds a destination launcher pod whose init containers have
@@ -134,6 +135,35 @@ func TestResuming_GuestRunningButNoIP_StaysInResuming(t *testing.T) {
 	}
 	if !strings.Contains(status.PhaseDetail, "primaryIP") {
 		t.Errorf("phaseDetail should mention primaryIP wait; got %q", status.PhaseDetail)
+	}
+}
+
+// A guest on an L2-only network never reports an IP: the migration completes
+// without one.
+func TestResuming_ExternallyAddressed_CompletesWithoutIP(t *testing.T) {
+	scheme := preparingScheme(t)
+	guest := guestRunning("guest", "default", "")
+	guest.Status.Network.PrimaryIP = ""
+	guest.Status.Conditions = append(guest.Status.Conditions, metav1.Condition{
+		Type: swiftv1alpha1.ConditionNetworkReady, Status: metav1.ConditionTrue, Reason: swiftguest.ReasonExternallyAddressed,
+	})
+	mig := newMigration("m", "default")
+	mig.Status.Phase = migrationv1alpha1.SwiftMigrationPhaseResuming
+
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(mig, guest, readyDstPod("guest", "default", "worker-2")).
+		WithStatusSubresource(mig).
+		Build()
+	r := &SwiftMigrationReconciler{Client: c, Scheme: scheme, Recorder: record.NewFakeRecorder(10)}
+
+	status := mig.Status.DeepCopy()
+	result := r.handleResuming(context.Background(), mig, status)
+	if !result.Advanced || status.Phase != migrationv1alpha1.SwiftMigrationPhaseCompleted {
+		t.Errorf("advanced=%v phase=%s, want Completed", result.Advanced, status.Phase)
+	}
+	if !strings.Contains(status.PhaseDetail, "L2-only") {
+		t.Errorf("phaseDetail = %q, want it to say why there is no IP", status.PhaseDetail)
 	}
 }
 

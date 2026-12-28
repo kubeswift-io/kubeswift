@@ -285,3 +285,23 @@ func TestMapNetworkReadyCondition_NamesTheMissingSeed(t *testing.T) {
 		t.Errorf("kernel-boot has no cloud-init; the seed hint must not appear; got %+v", c)
 	}
 }
+
+// A guest on an L2-only network has no lease to report: NetworkReady follows
+// GuestRunning, and an IP is never expected.
+func TestMapNetworkReadyCondition_L2Only(t *testing.T) {
+	guest := &swiftv1alpha1.SwiftGuest{}
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{PodAnnotationPrimaryL2Only: "lan"}}}
+	status := &swiftv1alpha1.SwiftGuestStatus{}
+	MapNetworkReadyCondition(guest, pod, status)
+	if ExternallyAddressed(status) || len(status.Conditions) != 0 {
+		t.Fatalf("conditions before the guest runs = %+v, want none", status.Conditions)
+	}
+	status.Conditions = []metav1.Condition{{Type: "GuestRunning", Status: metav1.ConditionTrue}}
+	MapNetworkReadyCondition(guest, pod, status)
+	if !ExternallyAddressed(status) {
+		t.Errorf("conditions = %+v, want NetworkReady=True ExternallyAddressed", status.Conditions)
+	}
+	if status.Network != nil && status.Network.Ready {
+		t.Error("status.network must not claim a known address")
+	}
+}

@@ -12,6 +12,7 @@ import (
 
 	migrationv1alpha1 "github.com/kubeswift-io/kubeswift/api/migration/v1alpha1"
 	swiftv1alpha1 "github.com/kubeswift-io/kubeswift/api/swift/v1alpha1"
+	"github.com/kubeswift-io/kubeswift/internal/controller/swiftguest"
 )
 
 // resumingPollInterval is the requeue cadence while waiting for
@@ -118,7 +119,7 @@ func (r *SwiftMigrationReconciler) handleResuming(
 		setReadyCondition(status, metav1.ConditionFalse, ReasonResuming, "awaiting GuestRunning on destination (boot ~17s on warm cache)")
 		return phaseRequeue(resumingPollInterval)
 	}
-	if !hasIP {
+	if !hasIP && !swiftguest.ExternallyAddressed(&guest.Status) {
 		// GuestRunning is True but the primaryIP hasn't been reported
 		// yet — wait. swiftletd's lease poller runs after CH starts;
 		// there's a small window between condition flip and IP
@@ -149,6 +150,10 @@ func (r *SwiftMigrationReconciler) handleResuming(
 		}
 	}
 
+	address := "an address KubeSwift does not manage (L2-only network)"
+	if hasIP {
+		address = "IP " + guest.Status.Network.PrimaryIP
+	}
 	now := metav1.Now()
 	status.CompletedAt = &now
 	if status.StartedAt != nil {
@@ -163,12 +168,12 @@ func (r *SwiftMigrationReconciler) handleResuming(
 	}
 	setPhase(status, migrationv1alpha1.SwiftMigrationPhaseCompleted)
 	setReadyCondition(status, metav1.ConditionTrue, ReasonCompleted,
-		fmt.Sprintf("migration to %q complete; guest running with IP %s", status.DestinationNode, guest.Status.Network.PrimaryIP))
-	setPhaseDetail(status, fmt.Sprintf("guest running on %q with IP %s", status.DestinationNode, guest.Status.Network.PrimaryIP))
+		fmt.Sprintf("migration to %q complete; guest running with %s", status.DestinationNode, address))
+	setPhaseDetail(status, fmt.Sprintf("guest running on %q with %s", status.DestinationNode, address))
 	if r.Recorder != nil {
 		r.Recorder.Event(mig, corev1.EventTypeNormal, ReasonCompleted,
-			fmt.Sprintf("migration completed: SwiftGuest %q running on %q with IP %s",
-				guest.Name, status.DestinationNode, guest.Status.Network.PrimaryIP))
+			fmt.Sprintf("migration completed: SwiftGuest %q running on %q with %s",
+				guest.Name, status.DestinationNode, address))
 	}
 	return phaseAdvance()
 }

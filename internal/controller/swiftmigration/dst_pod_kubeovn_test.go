@@ -60,3 +60,12 @@ func TestMergeAnnotationsForDst_NonOVN_Inert(t *testing.T) {
 		t.Errorf("dst must still preserve the Multus networks annotation")
 	}
 }
+
+// The destination keeps the L2-only mark: without it the controller would wait
+// for a guest address nobody reports.
+func TestMergeAnnotationsForDst_KeepsL2OnlyMark(t *testing.T) {
+	out := mergeAnnotationsForDst(map[string]string{swiftguest.PodAnnotationPrimaryL2Only: "lan"}, true, nil)
+	if out[swiftguest.PodAnnotationPrimaryL2Only] != "lan" {
+		t.Errorf("annotations = %v, want the L2-only mark", out)
+	}
+}

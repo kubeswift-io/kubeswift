@@ -25,6 +25,7 @@ var networkAttachmentDefinitionGVK = schema.GroupVersionKind{
 // nadIPAM is the subset of the IPAM configs that carry a gateway: whereabouts and
 // host-local (top-level gateway), host-local ranges, and static addresses.
 type nadIPAM struct {
+	Type    string `json:"type"`
 	Gateway string `json:"gateway"`
 	Ranges  [][]struct {
 		Gateway string `json:"gateway"`
@@ -34,8 +35,9 @@ type nadIPAM struct {
 	} `json:"addresses"`
 }
 
-// nadPluginConf is the part of a CNI plugin config that holds the IPAM block.
+// nadPluginConf is the part of a CNI plugin config KubeSwift reads.
 type nadPluginConf struct {
+	Type string   `json:"type"`
 	IPAM *nadIPAM `json:"ipam"`
 }
 
@@ -45,13 +47,22 @@ type nadConf struct {
 	Plugins []nadPluginConf `json:"plugins"`
 }
 
-// NADGateway returns the gateway declared in the IPAM config of the NAD ref names,
-// or "" when it declares no IPv4 one. The launcher hands a primary-on-NAD guest the
-// default route of its Multus interface as router, and an IPAM like whereabouts
-// installs no route unless told to; this gateway is the fallback for that case.
-// A missing NAD or NAD CRD yields "" (the pod cannot start without the NAD
-// anyway, and resolution must not fail on clusters without Multus).
-func NADGateway(ctx context.Context, c client.Client, namespace string, ref *swiftv1alpha1.NetworkReference) (string, error) {
+// NADInfo is what the launcher needs to know about the primary interface's NAD.
+type NADInfo struct {
+	// Gateway is the IPv4 gateway its IPAM config declares, or "". The launcher
+	// hands a primary-on-NAD guest the default route of its Multus interface as
+	// router, and an IPAM like whereabouts installs no route unless told to;
+	// this gateway is the fallback for that case.
+	Gateway string
+	// L2Only is true for a bridge attachment with no IPAM: the network, or the
+	// guest itself, supplies the addresses.
+	L2Only bool
+}
+
+// ReadNAD reads the NAD ref names. A missing NAD or NAD CRD yields the zero
+// NADInfo (the pod cannot start without the NAD anyway, and resolution must not
+// fail on clusters without Multus), and so does a config that does not parse.
+func ReadNAD(ctx context.Context, c client.Client, namespace string, ref *swiftv1alpha1.NetworkReference) (NADInfo, error) {
 	if ref.Namespace != "" {
 		namespace = ref.Namespace
 	}
@@ -59,24 +70,43 @@ func NADGateway(ctx context.Context, c client.Client, namespace string, ref *swi
 	nad.SetGroupVersionKind(networkAttachmentDefinitionGVK)
 	if err := c.Get(ctx, types.NamespacedName{Namespace: namespace, Name: ref.Name}, nad); err != nil {
 		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-			return "", nil
+			return NADInfo{}, nil
 		}
-		return "", err
+		return NADInfo{}, err
 	}
 	cfgStr, _, _ := unstructured.NestedString(nad.Object, "spec", "config")
 	var cfg nadConf
 	if cfgStr == "" || json.Unmarshal([]byte(cfgStr), &cfg) != nil {
-		return "", nil
+		return NADInfo{}, nil
 	}
-	if gw := ipamGateway(cfg.IPAM); gw != "" {
-		return gw, nil
+	plugins := cfg.Plugins
+	if len(plugins) == 0 {
+		plugins = []nadPluginConf{cfg.nadPluginConf}
 	}
-	for _, p := range cfg.Plugins {
+	info := NADInfo{L2Only: isL2OnlyBridge(plugins)}
+	for _, p := range append([]nadPluginConf{cfg.nadPluginConf}, cfg.Plugins...) {
 		if gw := ipamGateway(p.IPAM); gw != "" {
-			return gw, nil
+			info.Gateway = gw
+			break
 		}
 	}
-	return "", nil
+	return info, nil
+}
+
+// isL2OnlyBridge reports whether the plugin chain is the CNI bridge plugin with
+// no IPAM anywhere. Only the bridge plugin counts: an OVN NAD has no ipam block
+// either, yet its CNI does assign an address, and a macvlan interface does not
+// carry the guest's own MAC.
+func isL2OnlyBridge(plugins []nadPluginConf) bool {
+	if plugins[0].Type != "bridge" {
+		return false
+	}
+	for _, p := range plugins {
+		if p.IPAM != nil && p.IPAM.Type != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // ipamGateway returns the first IPv4 gateway an IPAM config declares.

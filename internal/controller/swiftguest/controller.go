@@ -945,7 +945,7 @@ func (r *SwiftGuestReconciler) reconcile(ctx context.Context, req ctrl.Request) 
 		// address, SR-IOV, DHCP timeout) had no drain-protecting PDB at all and
 		// was requeued every 5s forever.
 		if status.Phase == swiftv1alpha1.SwiftGuestPhaseRunning &&
-			(status.Network == nil || status.Network.PrimaryIP == "") {
+			(status.Network == nil || status.Network.PrimaryIP == "") && !ExternallyAddressed(status) {
 			ipWaitRequeue = 30 * time.Second
 		}
 		// TODO: consider updating pod spec if resolved changed (e.g., resources)

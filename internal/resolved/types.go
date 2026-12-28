@@ -61,6 +61,10 @@ type ResolvedGuest struct {
 	// IPAM config, when the primary rides a NAD. GetNICs puts it on the primary
 	// NIC. Set by the resolver.
 	PrimaryNADGateway string `json:"primaryNADGateway,omitempty"`
+	// PrimaryL2OnlyInterface names the primary interface when its NAD is a
+	// bridge with no IPAM: the guest is addressed by the network or by itself.
+	// Empty otherwise. Set by the resolver.
+	PrimaryL2OnlyInterface string `json:"primaryL2OnlyInterface,omitempty"`
 	// NetworkSpec is the SwiftGuest spec.network block (binding + declarative
 	// service ports). Nil preserves today's behavior (nat, no exposure).
 	NetworkSpec *swiftv1alpha1.GuestNetworkSpec `json:"networkSpec,omitempty"`
@@ -541,6 +545,12 @@ func (r *ResolvedGuest) GetNICs() []runtimeintent.NICIntent {
 		} else {
 			// Legacy rule (unchanged): node-local bridges are primary.
 			nic.Primary = iface.NetworkRef == nil
+		}
+		if r.PrimaryL2OnlyInterface != "" && iface.Name == r.PrimaryL2OnlyInterface {
+			// Also for a sole NAD interface not marked primary: it is the
+			// de-facto primary (SwiftGuest.PrimaryInterface).
+			nic.Primary = true
+			nic.L2Only = true
 		}
 		if nic.Primary && nic.MultusInterface != "" {
 			nic.Gateway = r.PrimaryNADGateway

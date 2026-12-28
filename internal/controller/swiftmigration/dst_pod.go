@@ -307,6 +307,9 @@ func mergeAnnotationsForDst(srcAnnotations map[string]string, mtlsEnabled bool, 
 	if v, ok := srcAnnotations[swiftguest.MultusAnnotationKey]; ok && v != "" {
 		out[swiftguest.MultusAnnotationKey] = v
 	}
+	if v := srcAnnotations[swiftguest.PodAnnotationPrimaryL2Only]; v != "" {
+		out[swiftguest.PodAnnotationPrimaryL2Only] = v
+	}
 	if !mtlsEnabled {
 		out[AnnotationMigrationPhase2Ack] = AnnotationMigrationPhase2AckValue
 	}

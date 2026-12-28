@@ -114,12 +114,23 @@ func (r *resolver) Resolve(ctx context.Context, guest *swiftv1alpha1.SwiftGuest)
 	// Primary-on-NAD: the NAD's IPAM gateway backs up the launcher's route-based
 	// gateway discovery, so the guest never gets the bridge helper as its router.
 	if p := guest.PrimaryInterface(); p != nil && p.NetworkRef != nil {
-		gw, err := NADGateway(ctx, r.client, guest.Namespace, p.NetworkRef)
+		nad, err := ReadNAD(ctx, r.client, guest.Namespace, p.NetworkRef)
 		if err != nil {
 			// A plain error is retried; a ResolutionError would fail the guest.
-			return nil, fmt.Errorf("reading primary NAD gateway: %w", err)
+			return nil, fmt.Errorf("reading primary NAD: %w", err)
 		}
-		rg.PrimaryNADGateway = gw
+		rg.PrimaryNADGateway = nad.Gateway
+		if nad.L2Only && (p.Type == "" || p.Type == swiftv1alpha1.InterfaceTypeBridge) {
+			// The launcher never learns this guest's address, so it cannot
+			// forward a port to it.
+			if n := guest.Spec.Network; n != nil && len(n.Ports) > 0 && n.Binding != "bridge" {
+				return nil, &ResolutionError{Reason: fmt.Sprintf(
+					"spec.network.ports cannot be forwarded: the primary interface %q is on the L2-only network %q, "+
+						"so the guest's address is unknown; connect to the guest on that network instead",
+					p.Name, p.NetworkRef.Name)}
+			}
+			rg.PrimaryL2OnlyInterface = p.Name
+		}
 	}
 
 	return rg, nil

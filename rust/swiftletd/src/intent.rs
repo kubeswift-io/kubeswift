@@ -474,6 +474,10 @@ pub struct NICIntent {
     /// Only set when type=vhost-user; passed to CH as `--net vhost_user=on,socket=`.
     #[serde(default)]
     pub vhost_user_socket: Option<String>,
+    /// Primary NIC on a bridge NAD with no IPAM: only bridged to the guest, so
+    /// there is no DHCP lease to wait for.
+    #[serde(default)]
+    pub l2_only: bool,
 }
 
 /// SR-IOV VF device info for VFIO passthrough.
@@ -863,6 +867,14 @@ impl RuntimeIntent {
     /// Returns true if guest has network (TAP, DHCP). Defaults to true when seed present.
     pub fn has_network(&self) -> bool {
         self.network.unwrap_or(self.has_seed())
+    }
+
+    /// Whether the primary NIC is on an L2-only network, where the guest's
+    /// address comes from the network or the guest and is never known here.
+    pub fn primary_l2_only(&self) -> bool {
+        self.nics
+            .as_deref()
+            .is_some_and(|nics| nics.iter().any(|n| n.primary && n.l2_only))
     }
 
     /// Returns true if guest boots via direct kernel (not disk).
