@@ -234,6 +234,9 @@ type NICIntent struct {
 	// network-init.sh hands it to the guest when the Multus interface has no
 	// default route to read it from. Empty for every other NIC.
 	Gateway string `json:"gateway,omitempty"`
+	// L2Only marks a primary NIC on a bridge NAD with no IPAM. The launcher only
+	// bridges it to the guest: no DHCP, no NAT, and no guest address to report.
+	L2Only bool `json:"l2Only,omitempty"`
 	// Bridge is the bridge device name (br0, br1, etc.)
 	// Empty for SR-IOV interfaces.
 	Bridge string `json:"bridge,omitempty"`

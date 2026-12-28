@@ -35,7 +35,7 @@ func nadScheme() *runtime.Scheme {
 	return s
 }
 
-func TestNADGateway(t *testing.T) {
+func TestReadNAD(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		config string
@@ -110,7 +110,8 @@ func TestNADGateway(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(nadScheme()).WithObjects(testNAD("ns", "net", tc.config)).Build()
-			got, err := NADGateway(context.Background(), c, "ns", &swiftv1alpha1.NetworkReference{Name: "net"})
+			info, err := ReadNAD(context.Background(), c, "ns", &swiftv1alpha1.NetworkReference{Name: "net"})
+			got := info.Gateway
 			if err != nil {
 				t.Fatalf("NADGateway: %v", err)
 			}
@@ -121,10 +122,11 @@ func TestNADGateway(t *testing.T) {
 	}
 }
 
-func TestNADGateway_ReferenceNamespace(t *testing.T) {
+func TestReadNAD_ReferenceNamespace(t *testing.T) {
 	nad := testNAD("shared", "net", `{"type":"ovs","ipam":{"type":"whereabouts","gateway":"10.10.0.1"}}`)
 	c := fake.NewClientBuilder().WithScheme(nadScheme()).WithObjects(nad).Build()
-	got, err := NADGateway(context.Background(), c, "ns", &swiftv1alpha1.NetworkReference{Name: "net", Namespace: "shared"})
+	info, err := ReadNAD(context.Background(), c, "ns", &swiftv1alpha1.NetworkReference{Name: "net", Namespace: "shared"})
+	got := info.Gateway
 	if err != nil {
 		t.Fatalf("NADGateway: %v", err)
 	}
@@ -134,9 +136,10 @@ func TestNADGateway_ReferenceNamespace(t *testing.T) {
 }
 
 // A missing NAD is not a resolution error: the pod cannot start without it anyway.
-func TestNADGateway_MissingNAD(t *testing.T) {
+func TestReadNAD_MissingNAD(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(nadScheme()).Build()
-	got, err := NADGateway(context.Background(), c, "ns", &swiftv1alpha1.NetworkReference{Name: "ghost"})
+	info, err := ReadNAD(context.Background(), c, "ns", &swiftv1alpha1.NetworkReference{Name: "ghost"})
+	got := info.Gateway
 	if err != nil || got != "" {
 		t.Errorf("NADGateway = %q, %v, want empty and no error", got, err)
 	}
@@ -156,9 +159,9 @@ var failNADGets = interceptor.Funcs{
 }
 
 // A transient API error is returned, not swallowed into "no gateway".
-func TestNADGateway_TransientError(t *testing.T) {
+func TestReadNAD_TransientError(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(nadScheme()).WithInterceptorFuncs(failNADGets).Build()
-	if _, err := NADGateway(context.Background(), c, "ns", &swiftv1alpha1.NetworkReference{Name: "net"}); err == nil {
+	if _, err := ReadNAD(context.Background(), c, "ns", &swiftv1alpha1.NetworkReference{Name: "net"}); err == nil {
 		t.Error("NADGateway returned no error for an unavailable API server")
 	}
 }
@@ -261,5 +264,79 @@ func TestResolve_NodeLocalPrimaryHasNoNADGateway(t *testing.T) {
 		if nic.Gateway != "" {
 			t.Errorf("NIC %s Gateway = %q, want empty", nic.Name, nic.Gateway)
 		}
+	}
+}
+
+func TestReadNAD_L2Only(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		config string
+		want   bool
+	}{
+		{"bridge without ipam", `{"type":"bridge","bridge":"br-lan"}`, true},
+		{"bridge with empty ipam", `{"type":"bridge","ipam":{}}`, true},
+		{"conflist bridge without ipam", `{"plugins":[{"type":"bridge"},{"type":"tuning"}]}`, true},
+		{"bridge with ipam", `{"type":"bridge","ipam":{"type":"host-local"}}`, false},
+		{"conflist bridge with ipam", `{"plugins":[{"type":"bridge","ipam":{"type":"dhcp"}}]}`, false},
+		{"ovn assigns addresses without an ipam block", `{"type":"ovn-k8s-cni-overlay","topology":"layer2","subnets":"10.0.0.0/16"}`, false},
+		{"macvlan without ipam", `{"type":"macvlan","master":"eth1"}`, false},
+		{"empty conflist", `{"plugins":[]}`, false},
+		{"not json", `{`, false},
+		{"empty config", ``, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := fake.NewClientBuilder().WithObjects(testNAD("ns", "net", tc.config)).Build()
+			info, err := ReadNAD(context.Background(), c, "ns", &swiftv1alpha1.NetworkReference{Name: "net"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.L2Only != tc.want {
+				t.Errorf("L2Only = %v, want %v", info.L2Only, tc.want)
+			}
+		})
+	}
+}
+
+// The sole NAD interface is the primary even when it is not marked primary.
+func TestResolve_L2OnlyPrimary(t *testing.T) {
+	for _, marked := range []bool{true, false} {
+		rg := resolveWithNADs(t,
+			[]swiftv1alpha1.GuestInterface{{Name: "lan", Primary: marked, NetworkRef: &swiftv1alpha1.NetworkReference{Name: "lan"}}},
+			testNAD("ns", "lan", `{"type":"bridge","bridge":"br-lan"}`),
+		)
+		nics := rg.GetNICs()
+		if len(nics) != 1 || !nics[0].Primary || !nics[0].L2Only || nics[0].MultusInterface != "net1" {
+			t.Errorf("marked=%v: NICs = %+v, want one primary L2-only NIC on net1", marked, nics)
+		}
+	}
+}
+
+// An L2-only secondary interface keeps its existing plain-bridge path.
+func TestResolve_L2OnlySecondaryUnchanged(t *testing.T) {
+	rg := resolveWithNADs(t,
+		[]swiftv1alpha1.GuestInterface{{Name: "mgmt"}, {Name: "lan", NetworkRef: &swiftv1alpha1.NetworkReference{Name: "lan"}}},
+		testNAD("ns", "lan", `{"type":"bridge","bridge":"br-lan"}`),
+	)
+	for _, n := range rg.GetNICs() {
+		if n.L2Only || (n.Name == "lan" && n.Primary) {
+			t.Errorf("NIC %+v changed", n)
+		}
+	}
+}
+
+// Ports are forwarded to the guest's address, which is unknown here.
+func TestResolve_L2OnlyPrimaryRefusesForwardedPorts(t *testing.T) {
+	objs, guest := nadResolveFixture([]swiftv1alpha1.GuestInterface{{Name: "lan", Primary: true, NetworkRef: &swiftv1alpha1.NetworkReference{Name: "lan"}}})
+	objs = append(objs, testNAD("ns", "lan", `{"type":"bridge"}`))
+	c := fake.NewClientBuilder().WithScheme(nadScheme()).WithObjects(objs...).Build()
+	guest.Spec.Network = &swiftv1alpha1.GuestNetworkSpec{Ports: []swiftv1alpha1.GuestPort{{Port: 80}}}
+	_, err := NewResolver(c).Resolve(context.Background(), guest)
+	var re *ResolutionError
+	if !errors.As(err, &re) {
+		t.Fatalf("err = %v, want a ResolutionError", err)
+	}
+	guest.Spec.Network.Binding = "bridge"
+	if _, err := NewResolver(c).Resolve(context.Background(), guest); err != nil {
+		t.Errorf("bridge binding forwards nothing and must resolve: %v", err)
 	}
 }

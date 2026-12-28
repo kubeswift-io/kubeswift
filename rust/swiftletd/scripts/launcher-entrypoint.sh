@@ -119,6 +119,16 @@ if network_enabled; then
             --dhcp-authoritative &
     fi
 
+    # Primary on an L2-only NAD: the network or the guest supplies the addresses,
+    # so there is no primary dnsmasq. A secondary NAD NIC may still have one.
+    if [ -f "$lease_dir/primary-l2-only" ]; then
+        if [ -f "$sec_env" ]; then
+            sleep 1
+            dnsmasq_running "$lease_dir/secondary-dnsmasq.leases" secondary
+        fi
+        exec /usr/local/bin/swiftletd "$@"
+    fi
+
     udn_env="$lease_dir/primary-udn.env"
     if [ -f "$udn_env" ]; then
         # shellcheck disable=SC1090

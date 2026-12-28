@@ -49,6 +49,13 @@ func MapNetworkReadyCondition(guest *swiftv1alpha1.SwiftGuest, pod *corev1.Pod, 
 			"IPAcquired", "guest acquired "+status.Network.PrimaryIP)
 		return
 	}
+	if iface := pod.Annotations[PodAnnotationPrimaryL2Only]; iface != "" {
+		if apimeta.IsStatusConditionTrue(status.Conditions, "GuestRunning") {
+			setNetworkCondition(status, swiftv1alpha1.ConditionNetworkReady, true, ReasonExternallyAddressed,
+				"interface "+iface+" is bridged to an L2-only network; KubeSwift does not assign or see the guest's address")
+		}
+		return
+	}
 	raw, reported := pod.Annotations[PodAnnotationNetworkUnready]
 	if !reported {
 		// No IP and no timeout report yet — still within the poll window. Not a
@@ -676,4 +683,11 @@ func setCondition(status *swiftv1alpha1.SwiftGuestStatus, cond metav1.Condition)
 	}
 	cond.LastTransitionTime = metav1.Now()
 	status.Conditions = append(status.Conditions, cond)
+}
+
+// ExternallyAddressed reports whether the guest runs with its primary interface
+// on an L2-only network, so status.network.primaryIP stays empty for good.
+func ExternallyAddressed(status *swiftv1alpha1.SwiftGuestStatus) bool {
+	c := apimeta.FindStatusCondition(status.Conditions, swiftv1alpha1.ConditionNetworkReady)
+	return c != nil && c.Status == metav1.ConditionTrue && c.Reason == ReasonExternallyAddressed
 }

@@ -88,6 +88,7 @@ The IP-preservation gate keys on the **primary** interface, not on "any
 | Node-local primary **+** secondary NAD | requires `allowIPChange` — the *primary* IP still changes |
 | **Primary on a NAD** (`primary: true` + `networkRef`) | accepted, IP preserved, no `allowIPChange` |
 | Single NAD interface (de-facto primary) | accepted, IP preserved |
+| Primary on an L2-only NAD | accepted; the guest keeps its MAC and its own addresses |
 
 ## Secondary NAD interface (routable node datapath on a NAT primary)
 
@@ -115,6 +116,57 @@ are handed the pod's overlay MTU so large packets do not blackhole on an overlay
 Works with an OVN-Kubernetes `layer2` secondary UDN or a plain bridge / VXLAN-mesh NAD
 (Recipe B). The secondary IP is **not** preserved across migration — it is not the
 primary (see the table above).
+
+## L2-only network: addresses from the LAN or the guest
+
+To put a guest directly on an existing network (a VLAN with its own DHCP server and
+IPv6 router, for example), use a bridge NAD with **no `ipam` section** for its only
+or primary interface:
+
+```yaml
+apiVersion: k8s.cni.cncf.io/v1
+kind: NetworkAttachmentDefinition
+metadata: { name: iot-lan }
+spec:
+  config: '{"cniVersion":"0.4.0","name":"iot-lan","type":"bridge","bridge":"br-iot"}'
+---
+apiVersion: swift.kubeswift.io/v1alpha1
+kind: SwiftGuest
+metadata: { name: home }
+spec:
+  imageRef: { name: my-image }
+  guestClassRef: { name: default }
+  interfaces:
+    - name: lan
+      primary: true
+      networkRef: { name: iot-lan }
+```
+
+`br-iot` must exist on every node the guest can run on, connected to the same L2
+segment. KubeSwift bridges the interface to the guest and does nothing else on it: no
+DHCP, no NAT, no address. The launcher pod keeps its own pod network, and takes no
+address on the LAN.
+
+What to know:
+
+- **KubeSwift does not know the guest's address.** `status.network.primaryIP` stays
+  empty and `NetworkReady` is `True` with reason `ExternallyAddressed` once the guest
+  runs. This says the guest is connected, not that it has an address. The guest's MAC is in
+  `status.network.interfaces`, for a DHCP reservation. It is derived from the namespace,
+  guest and interface names, so it stays the same across restarts and migrations; set
+  `interfaces[].mac` to choose it.
+- **`spec.network.ports` is refused** with the default binding, as there is no known
+  address to forward to. `swiftctl ssh` and port-forward do not work either; the console
+  does. Connect to the guest on the LAN.
+- **Migration keeps the MAC and the guest's addresses.** After a live migration the
+  destination broadcasts a RARP frame from the guest's MAC, so switches learn the new
+  port at once. Cancelling before cutover leaves the guest running on the source.
+- **Only the CNI `bridge` plugin** counts as L2-only. Leave `macspoofchk` off: the guest
+  sends from its own MAC, not the pod interface's.
+- If guests get no replies, check that the node's firewall does not filter bridged
+  frames (`net.bridge.bridge-nf-call-iptables`), and that multicast snooping on the node
+  bridge does not drop neighbor discovery or mDNS
+  (`ip link set br-iot type bridge mcast_snooping 0`, unless the network has a querier).
 
 ## Recipe A (reference): OVN-Kubernetes layer-2 NAD
 

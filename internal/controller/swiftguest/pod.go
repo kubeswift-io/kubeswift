@@ -48,6 +48,12 @@ func BuildPod(guest *swiftv1alpha1.SwiftGuest, rg *resolved.ResolvedGuest, seedC
 	applyVhostUserSocketVolumes(pod, guest)
 	applyExposedPorts(pod, guest)
 	applyPrimaryUDN(pod, guest, rg)
+	if rg.PrimaryL2OnlyInterface != "" {
+		if pod.Annotations == nil {
+			pod.Annotations = map[string]string{}
+		}
+		pod.Annotations[PodAnnotationPrimaryL2Only] = rg.PrimaryL2OnlyInterface
+	}
 	return pod
 }
 
