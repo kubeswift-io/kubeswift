@@ -13,12 +13,13 @@ DHCP server and router, and QEMU guests get only the devices KubeSwift configure
 
 - No CRD and no chart value changed. No launcher restarts. As after every chart
   upgrade, guests on an earlier launcher report `LauncherUpToDate=False`.
-- **QEMU guests lose devices KubeSwift never asked for** the next time they start on
-  the new launcher: a VGA card, a CD-ROM drive and, with networking off, a NIC. These
-  are the HGX GPU tiers and guests with `kubeswift.io/hypervisor-override: qemu`. Without the VGA card the virtio devices move to lower PCI
-  slots, so an interface name derived from the PCI slot can change inside the
-  guest. The MAC address does not. Match interfaces by MAC in the guest's network
-  configuration. Cloud Hypervisor guests and sandboxes are not affected.
+- **QEMU guests lose devices KubeSwift never asked for** the next time they start
+  on the new launcher: a VGA card, a CD-ROM drive and, with networking off, a NIC.
+  These are the HGX GPU tiers and guests with `kubeswift.io/hypervisor-override:
+  qemu`. Without the VGA card the virtio devices move to lower PCI slots, so an
+  interface name derived from the PCI slot can change inside the guest. The MAC
+  address does not. Match interfaces by MAC in the guest's network configuration.
+  Cloud Hypervisor guests and sandboxes are not affected.
 - Twelve images, as in v0.34.0.
 
 ### Security
