@@ -42,7 +42,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 # Re-run `COSIGN_VERSIONS="v2.6.5 <candidate>" hack/cosign-interop.sh` before
 # moving this again; the whole matrix must pass, the "signed by v2.6.5 /
 # verified by <candidate>" cell above all.
-ARG COSIGN_VERSION=v3.1.6
+ARG COSIGN_VERSION=v3.1.7
 RUN cd /tmp \
     && curl -sSfL "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64" -o cosign-linux-amd64 \
     && curl -sSfL "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign_checksums.txt" -o cosign_checksums.txt \
