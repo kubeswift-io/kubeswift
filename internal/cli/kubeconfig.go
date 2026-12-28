@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"os"
+
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 )
@@ -25,9 +27,17 @@ func (k *KubeConfig) clientConfig() clientcmd.ClientConfig {
 	return clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, overrides)
 }
 
-// ToRESTConfig returns a rest.Config from the given options.
+// ToRESTConfig returns a rest.Config from the given options. API server
+// warnings go to stderr as "Warning: ...", like kubectl. Without a handler here,
+// controller-runtime clients send them to its logger, which swiftctl never set:
+// the warning was lost and a stack trace printed instead.
 func (k *KubeConfig) ToRESTConfig() (*rest.Config, error) {
-	return k.clientConfig().ClientConfig()
+	cfg, err := k.clientConfig().ClientConfig()
+	if err != nil {
+		return nil, err
+	}
+	cfg.WarningHandler = rest.NewWarningWriter(os.Stderr, rest.WarningWriterOptions{Deduplicate: true})
+	return cfg, nil
 }
 
 // Namespace returns the namespace of the selected context, or "default" when
