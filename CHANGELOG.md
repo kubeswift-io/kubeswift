@@ -4,6 +4,56 @@ All notable changes to KubeSwift are documented here.
 
 ---
 
+## [v0.35.0] — 2026-12-28
+
+A guest's only network interface can sit on a plain L2 network that has its own
+DHCP server and router, and QEMU guests get only the devices KubeSwift configures.
+
+### Upgrade
+
+- No CRD and no chart value changed. No launcher restarts. As after every chart
+  upgrade, guests on an earlier launcher report `LauncherUpToDate=False`.
+- **QEMU guests lose devices KubeSwift never asked for** the next time they start on
+  the new launcher: a VGA card, a CD-ROM drive and, with networking off, a NIC. These
+  are the HGX GPU tiers and guests with `kubeswift.io/hypervisor-override: qemu`. Without the VGA card the virtio devices move to lower PCI
+  slots, so an interface name derived from the PCI slot can change inside the
+  guest. The MAC address does not. Match interfaces by MAC in the guest's network
+  configuration. Cloud Hypervisor guests and sandboxes are not affected.
+- Twelve images, as in v0.34.0.
+
+### Security
+
+- QEMU guests start with `-nodefaults` (#1088). QEMU added a VGA card and a CD-ROM
+  drive to every guest, and gave a guest with networking off a NIC with user-mode
+  NAT, through which it could reach the network from the launcher pod.
+
+### Added
+
+- A bridge NetworkAttachmentDefinition without an `ipam` section works as a guest's
+  only or primary interface (#1082, #1095). It used to fail with "primary NAD
+  interface net1 has no IPv4 address". KubeSwift connects the guest to the network
+  and assigns nothing: IPv4 and IPv6 come from that network's own DHCP server and
+  router, or from the guest. `status.network.primaryIP` stays empty, `NetworkReady`
+  is `True` with reason `ExternallyAddressed`, and the guest's MAC is in
+  `status.network.interfaces`. Live and offline migration keep the MAC and the
+  guest's addresses. `spec.network.ports` with the default binding is refused on
+  such a guest, as there is no known address to forward to. See
+  [L2-only network](docs/networking/multi-node-l2.md#l2-only-network-addresses-from-the-lan-or-the-guest).
+
+### Fixed
+
+- `swiftctl` prints API server warnings as `Warning: ...` (#1096). They were dropped, and
+  a command running longer than 30 seconds, such as `swiftctl guest upgrade-launcher`
+  on several guests, printed a stack trace instead.
+
+### Changed
+
+- cosign v3.1.7 in `sandbox-materialize` and `snapshot-oras` (#1087).
+- `migration-stunnel` is built on Alpine 3.25 (#1078), and the other images on
+  refreshed Go, Rust and Debian base images (#1089).
+- Dependencies: gRPC 1.86.0, oras-go 2.7.1, kube-rs 5.3.0 and other minor updates
+  (#1076, #1084, #1086, #1091, #1093).
+
 ## [v0.34.0] — 2026-12-13
 
 Node drains now move guests to the current launcher, and the controller can put
