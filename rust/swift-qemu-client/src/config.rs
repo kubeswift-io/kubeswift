@@ -175,6 +175,10 @@ impl QemuConfig {
             "-name".to_string(),
             format!("guest={},debug-threads=on", self.guest_id),
             "-enable-kvm".to_string(),
+            // Only the devices listed here. Without it QEMU adds a VGA card and a
+            // CD-ROM drive to every guest, and a guest with no NIC gets an e1000e
+            // with user-mode NAT out through the launcher pod.
+            "-nodefaults".to_string(),
         ];
 
         if self.numa_nodes.is_empty() {
@@ -399,6 +403,16 @@ mod tests {
         let joined = args.join(" ");
         assert!(joined.contains("q35,accel=kvm"), "missing q35 machine type");
         assert!(joined.contains("-enable-kvm"), "missing -enable-kvm");
+    }
+
+    #[test]
+    fn test_to_args_no_default_devices() {
+        // Without -nodefaults a guest with no NIC gets an e1000e with user-mode
+        // NAT, so the no-network case is the one that matters most.
+        let mut cfg = make_config();
+        assert!(cfg.to_args().iter().any(|a| a == "-nodefaults"));
+        cfg.tap_name = None;
+        assert!(cfg.to_args().iter().any(|a| a == "-nodefaults"));
     }
 
     #[test]
