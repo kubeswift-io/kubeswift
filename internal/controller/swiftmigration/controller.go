@@ -266,6 +266,9 @@ func (r *SwiftMigrationReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 			if err := r.cleanupCopiedNodeIdentities(ctx, &mig); err != nil {
 				return ctrl.Result{}, fmt.Errorf("cleanup copied node identities: %w", err)
 			}
+			if err := r.clearSourceIdentity(ctx, &mig); err != nil {
+				return ctrl.Result{}, err
+			}
 			if err := r.removeFinalizer(ctx, &mig); err != nil {
 				return ctrl.Result{}, err
 			}

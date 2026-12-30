@@ -89,6 +89,10 @@ migration-eligible** launcher pod (at pod creation):
 > no sidecar and is **not** mTLS-source-ready — recycle its pod (stop/start)
 > to gain one. See §6.
 
+A migration's destination pod gets the same idle client, next to the server that
+receives the guest. When a migration ends, its node key is removed from
+`<guest>-migration-identity`.
+
 ---
 
 ## 4. Running a migration
@@ -153,21 +157,23 @@ and recoverable (no data loss).
 | Symptom | Cause | Action |
 |---|---|---|
 | Launcher pod stuck `1/2`, sidecar `ImagePullBackOff` / `401` | migration-stunnel ghcr package private | Make the package public (§2) or add an imagePullSecret |
-| Migration fails fast, `failureReason=SourceSidecarNotReady` | Source pod has no client sidecar — it predates mTLS enablement **or** is a post-cutover destination pod (server-role sidecar) | Recycle the guest's pod (stop/start); see §3 + the chain-migration note below |
+| Migration fails fast, `failureReason=SourceSidecarNotReady` | Source pod has no client sidecar — it predates mTLS enablement **or** is the destination pod of a migration run by KubeSwift v0.35.0 or earlier | Recycle the guest's pod (stop/start); see §3 + the note below |
 | `SourceSidecarNotReady` naming "the destination of an earlier migration" | An earlier mTLS migration from this pod failed, and its sidecar was created before KubeSwift v0.21.0: it keeps tunnelling to that migration's destination | Recycle the guest's pod (stop/start), then migrate again. Sidecars created since v0.21.0 follow each new destination |
 | Migration fails, `failureReason=MigrationIdentityNotReady` | A participating node's per-node identity Secret isn't issued yet | `kubectl get certificate -n kubeswift-system`; wait for cert-manager, or check the migration CA Issuer is Ready |
-| Migration fails, `failureReason=ReceiveDisconnect` after retries | Source sidecar never came up (rare timing race), or the dst is unreachable | The controller retries the send (up to 10 times) while the source sidecar is not yet listening ("connection to 127.0.0.1:6790 never opened"); if it still fails, recycle the source pod |
+| Migration fails, `failureReason=ReceiveDisconnect` after retries | Source sidecar never came up (rare timing race), or the dst is unreachable | The controller retries the send (up to 10 times, over about 35 seconds) while the source sidecar is not yet listening ("connection to 127.0.0.1:6790 never opened"); if it still fails, recycle the source pod |
 | Migration pathologically slow then fails | A CPU *limit* on the stunnel sidecar (do not add one — §5) | — |
 
-### Chain migrations under mTLS need a pod recycle (known limitation)
+### Migrating a guest again
 
-After a migration's cutover, the destination pod becomes the guest's
-running pod — carrying a **server**-role sidecar. Live-migrating that guest
-**again** makes it a source that cannot act as a TLS client. The migration
-fails fast with `SourceSidecarNotReady` (the source VM is unharmed).
-**Workaround:** recycle the guest's launcher pod (stop/start) between
-chained mTLS migrations — the SwiftGuest controller recreates it with a
-fresh client-role sidecar. Tracked as a follow-up.
+A destination pod carries two sidecars: `migration-stunnel`, the server that
+received the guest, and `migration-stunnel-client`, an idle client for its next
+migration. A guest can live-migrate any number of times without a restart.
+
+KubeSwift v0.35.0 and earlier gave destination pods only the server. A guest
+that last live-migrated under one of those versions fails its next live
+migration with `SourceSidecarNotReady`, unharmed, and so blocks a drain of its
+node. Restart it once (stop/start). If a drain already created a migration that
+failed this way, delete that SwiftMigration too.
 
 ---
 

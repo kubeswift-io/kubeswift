@@ -1,10 +1,13 @@
 package swiftmigration
 
 import (
+	"slices"
+
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/kubeswift-io/kubeswift/internal/controller/migrationcert"
+	"github.com/kubeswift-io/kubeswift/internal/controller/swiftguest"
 	"github.com/kubeswift-io/kubeswift/internal/migrationsidecar"
 )
 
@@ -13,7 +16,8 @@ import (
 // The sidecar owns the cross-pod TLS hop so Cloud Hypervisor and
 // swiftletd stay plaintext-on-localhost and TLS-unaware (the spike's
 // load-bearing non-change — design §5). This file builds the
-// DESTINATION-side sidecar (TLS server) that newDstPod injects.
+// DESTINATION-side sidecars that newDstPod injects: the TLS server, and
+// an idle TLS client for the guest's next migration.
 //
 // PR 3 scope is destination-only. The SOURCE-side sidecar (TLS client)
 // is added to the pre-existing launcher pod at SwiftGuest-pod-creation
@@ -130,35 +134,43 @@ func dstStunnelVolumes(dstSecretName string) []corev1.Volume {
 	}
 }
 
-// injectDstStunnelSidecar makes the dst pod's stunnel sidecar authoritative
-// as the TLS SERVER. It is W-3c-2's "flip role post-DeepCopy": newDstPod
-// builds the dst by srcPod.DeepCopy(), and since PR 3b the source pod
-// carries a CLIENT-role sidecar (+ a downward-API input volume + a
-// per-GUEST identity Secret). The dst must instead run a SERVER (+ its
-// per-NODE identity Secret, no input volume). So we STRIP any inherited
-// sidecar container and the three sidecar volumes, then add the server
-// sidecar + server volumes. Correct whether or not the src had a sidecar,
-// and idempotent on re-entry.
+// injectDstStunnelSidecars gives the dst pod its two stunnel sidecars: the
+// TLS SERVER that receives this migration, and an idle TLS CLIENT for the
+// guest's next one. A pod's containers cannot change once it runs, so without
+// the client a guest that had live-migrated could not do so again until it was
+// restarted.
 //
-// srcNodeName is the SOURCE node (the dst pins its SAN via checkHost);
+// newDstPod builds the dst by srcPod.DeepCopy(), and the source carries its
+// own sidecars: a client (a pod the SwiftGuest controller built) or both (the
+// dst pod of an earlier migration). They are stripped with their volumes and
+// rebuilt, so the result does not depend on what the source had.
+//
+// srcNodeName is the SOURCE node (the server pins its SAN via checkHost);
 // dstNodeName is the DESTINATION node (whose per-node identity Secret the
-// server sidecar presents).
-func injectDstStunnelSidecar(pod *corev1.Pod, srcNodeName, dstNodeName string) {
-	pod.Spec.Containers = removeContainerByName(pod.Spec.Containers, stunnelSidecarContainerName)
+// server presents). The client mounts the per-guest identity Secret, which the
+// next migration fills in. It stays idle until then: the dst pod does not
+// inherit the source's dst-ip / peer-san annotations (mergeAnnotationsForDst).
+func injectDstStunnelSidecars(pod *corev1.Pod, guestName, srcNodeName, dstNodeName string) {
+	pod.Spec.Containers = removeContainersByName(pod.Spec.Containers,
+		stunnelSidecarContainerName, migrationsidecar.ClientContainerName)
 	pod.Spec.Volumes = removeVolumesByName(pod.Spec.Volumes,
-		migrationsidecar.ConfigVolumeName, migrationsidecar.CertVolumeName, migrationsidecar.InputVolumeName)
+		migrationsidecar.ConfigVolumeName, migrationsidecar.CertVolumeName,
+		migrationsidecar.ClientCertVolumeName, migrationsidecar.InputVolumeName)
+
+	client, clientVolumes := swiftguest.MigrationDestinationClient(guestName)
 	pod.Spec.Containers = append(pod.Spec.Containers,
-		dstStunnelSidecar(migrationcert.MigrationNodeCertSAN(srcNodeName)))
+		dstStunnelSidecar(migrationcert.MigrationNodeCertSAN(srcNodeName)), client)
 	pod.Spec.Volumes = append(pod.Spec.Volumes,
 		dstStunnelVolumes(migrationcert.MigrationNodeSecretName(dstNodeName))...)
+	pod.Spec.Volumes = append(pod.Spec.Volumes, clientVolumes...)
 }
 
-// removeContainerByName returns containers with any entry named `name`
-// removed (preserving order).
-func removeContainerByName(containers []corev1.Container, name string) []corev1.Container {
+// removeContainersByName returns containers with any entry whose name is in
+// `names` removed (preserving order).
+func removeContainersByName(containers []corev1.Container, names ...string) []corev1.Container {
 	out := containers[:0:0]
 	for _, c := range containers {
-		if c.Name != name {
+		if !slices.Contains(names, c.Name) {
 			out = append(out, c)
 		}
 	}

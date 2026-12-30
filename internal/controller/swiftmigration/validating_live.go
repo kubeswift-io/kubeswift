@@ -249,13 +249,13 @@ func (r *SwiftMigrationReconciler) handleValidatingLive(
 	// needs no Validating-phase change.
 	if r.MigrationMTLSEnabled {
 		// Fail fast if the source pod can't act as the TLS client: a pod
-		// that predates mTLS enablement (no sidecar) or a post-cutover
-		// destination pod (server-role sidecar) would otherwise retry the
+		// that predates mTLS enablement, or that an older KubeSwift version
+		// built as a migration's destination, would otherwise retry the
 		// send for ~60s and then time out. A clear admission-time failure
-		// with a recycle hint is far better.
+		// with a restart hint is far better.
 		if !sourcePodMTLSReady(&srcPod) {
 			return phaseFailure(
-				fmt.Sprintf("source pod %q is not mTLS-source-ready (no client-role migration-stunnel sidecar); it predates mTLS enablement or is a post-cutover destination pod — recycle the guest's pod before live-migrating with mTLS", srcPod.Name),
+				fmt.Sprintf("source pod %q is not mTLS-source-ready (no client-role migration-stunnel sidecar); it was created before mTLS was enabled, or by an earlier KubeSwift version as the destination of a live migration. Restart the guest so it gets a new launcher pod, then migrate again (or use spec.mode=offline)", srcPod.Name),
 				migrationv1alpha1.FailureReasonSourceSidecarNotReady)
 		}
 		if sourceSidecarStale(&srcPod) {
@@ -287,7 +287,7 @@ func (r *SwiftMigrationReconciler) handleValidatingLive(
 		// sidecar (PR 3b) has its cert/key/ca well before the send. Done
 		// here (early) to give kubelet time to propagate the Secret into the
 		// mounted volume before StopAndCopy.
-		if err := r.populateSourceIdentity(ctx, &guest, status.SourceNode); err != nil {
+		if err := r.populateSourceIdentity(ctx, mig, &guest, status.SourceNode); err != nil {
 			return phaseFailure(
 				fmt.Sprintf("populate source migration identity: %v", err),
 				migrationv1alpha1.FailureReasonMigrationIdentityNotReady)

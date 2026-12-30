@@ -227,9 +227,9 @@ func newDstPod(
 		repointRuntimeIntentVolume(pod, frozenIntentCMName)
 	}
 
-	// Phase 3c (Option B): inject the destination stunnel sidecar (TLS
-	// server). Gated on mtlsEnabled; the plaintext path skips this
-	// entirely. The dst CH receives on localhost behind this sidecar
+	// Phase 3c (Option B): inject the destination stunnel sidecars: the TLS
+	// server, and the idle client for the guest's next migration. Gated on
+	// mtlsEnabled; the plaintext path skips this entirely. The dst CH receives on localhost behind this sidecar
 	// (listen_url repoint in stopandcopy_live), so swiftletd/CH stay
 	// TLS-unaware (design §5 opacity contract).
 	//
@@ -247,7 +247,7 @@ func newDstPod(
 				"dst pod construction: mTLS enabled but node names unresolved (src=%q dst=%q); cannot pin SAN / mount identity Secret",
 				sidecar.srcNodeName, sidecar.dstNodeName)
 		}
-		injectDstStunnelSidecar(pod, sidecar.srcNodeName, sidecar.dstNodeName)
+		injectDstStunnelSidecars(pod, guest.Name, sidecar.srcNodeName, sidecar.dstNodeName)
 	}
 
 	// Reset pod status (Create rejects non-empty status; defensive even

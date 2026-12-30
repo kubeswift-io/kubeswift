@@ -612,6 +612,12 @@ func (r *SwiftMigrationReconciler) handleStopAndCopyLive(
 		dstNotReady := isDestReceiverNotReady(detail)
 		if r.MigrationMTLSEnabled && (srcNotReady || dstNotReady) &&
 			dstPod.DeletionTimestamp == nil && sendAttemptNumber(mig) < maxMTLSSendRetries {
+			// swiftletd reports the failure within milliseconds and that
+			// report triggers this reconcile, so without a wait the whole
+			// budget is spent in under two seconds.
+			if wait := sendRetryWait(srcArg, sendAttemptNumber(mig), time.Now()); wait > 0 {
+				return phaseRequeue(wait)
+			}
 			status.SendAttempts = sendAttemptNumber(mig) + 1
 			detailMsg := "source mTLS sidecar not ready; retrying send"
 			condMsg := "waiting for source mTLS sidecar to become ready; retrying send"
@@ -702,6 +708,7 @@ func (r *SwiftMigrationReconciler) writeMigrationAction(
 	pod.Annotations[AnnotationMigrationAction] = action
 	pod.Annotations[AnnotationMigrationActionID] = id
 	pod.Annotations[AnnotationMigrationActionArgs] = argsJSON
+	pod.Annotations[annotationMigrationActionAt] = time.Now().UTC().Format(time.RFC3339Nano)
 	dropFinishedSnapshotAction(pod.Annotations)
 	return r.Patch(ctx, pod, patch)
 }

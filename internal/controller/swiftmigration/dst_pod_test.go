@@ -387,9 +387,8 @@ func TestNewDstPod_MTLS_InjectsServerSidecar(t *testing.T) {
 // TestNewDstPod_MTLS_FlipsInheritedClientSidecarToServer verifies W-3c-2:
 // when the source pod already carries a CLIENT sidecar (PR 3b), newDstPod's
 // DeepCopy brings it over and the dst construction must FLIP it to a SERVER
-// (and replace the client-only volumes: drop the downward-API input volume,
-// swap the per-guest identity Secret for the dst per-node Secret). Without
-// this, the dst would run a misconfigured client and mTLS would break even
+// (and swap the per-guest identity Secret it mounts for the dst per-node
+// Secret). Without this, the dst would run a misconfigured client and mTLS would break even
 // for the first migration.
 func TestNewDstPod_MTLS_FlipsInheritedClientSidecarToServer(t *testing.T) {
 	scheme := testScheme(t)
@@ -443,12 +442,9 @@ func TestNewDstPod_MTLS_FlipsInheritedClientSidecarToServer(t *testing.T) {
 		t.Errorf("inherited client sidecar must be flipped to server; got role %q", role)
 	}
 
-	// The downward-API input volume must be gone; the cert volume must now
-	// point at the dst per-node Secret, not the inherited per-guest one.
+	// The server's cert volume must now point at the dst per-node Secret, not
+	// the inherited per-guest one.
 	for _, v := range dst.Spec.Volumes {
-		if v.Name == "migration-input" {
-			t.Errorf("dst must not carry the client downward-API input volume")
-		}
 		if v.Name == stunnelCertVolumeName {
 			if v.Secret == nil || v.Secret.SecretName != "kubeswift-migration-node-worker-2" {
 				t.Errorf("dst cert volume must be the dst per-node Secret; got %+v", v.Secret)

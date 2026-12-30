@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -279,6 +280,7 @@ func TestPopulateSourceIdentity_CopiesNodeIdentityIntoPerGuestSecret(t *testing.
 	scheme := testScheme(t)
 	const sysNS = "kubeswift-system"
 	guest := &swiftv1alpha1.SwiftGuest{ObjectMeta: metav1.ObjectMeta{Name: "guest", Namespace: "team-a", UID: "guest-uid"}}
+	mig := newMigrationWithUID("m", "team-a", "mig-uid-1")
 	srcNodeSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: migrationcert.MigrationNodeSecretName("worker-1"), Namespace: sysNS},
 		Type:       corev1.SecretTypeTLS,
@@ -288,7 +290,7 @@ func TestPopulateSourceIdentity_CopiesNodeIdentityIntoPerGuestSecret(t *testing.
 	r := &SwiftMigrationReconciler{Client: c, Scheme: scheme, SystemNamespace: sysNS}
 	ctx := context.Background()
 
-	if err := r.populateSourceIdentity(ctx, guest, "worker-1"); err != nil {
+	if err := r.populateSourceIdentity(ctx, mig, guest, "worker-1"); err != nil {
 		t.Fatalf("populateSourceIdentity: %v", err)
 	}
 	var s corev1.Secret
@@ -302,7 +304,7 @@ func TestPopulateSourceIdentity_CopiesNodeIdentityIntoPerGuestSecret(t *testing.
 		t.Errorf("per-guest identity must be guest-owned; got %+v", s.OwnerReferences)
 	}
 	// Idempotent: second call with identical source is a no-op.
-	if err := r.populateSourceIdentity(ctx, guest, "worker-1"); err != nil {
+	if err := r.populateSourceIdentity(ctx, mig, guest, "worker-1"); err != nil {
 		t.Errorf("idempotent populate errored: %v", err)
 	}
 }
@@ -311,6 +313,7 @@ func TestPopulateSourceIdentity_UpdatesExistingPlaceholder(t *testing.T) {
 	scheme := testScheme(t)
 	const sysNS = "kubeswift-system"
 	guest := &swiftv1alpha1.SwiftGuest{ObjectMeta: metav1.ObjectMeta{Name: "guest", Namespace: "team-a", UID: "guest-uid"}}
+	mig := newMigrationWithUID("m", "team-a", "mig-uid-1")
 	srcNodeSecret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: migrationcert.MigrationNodeSecretName("worker-1"), Namespace: sysNS},
 		Type:       corev1.SecretTypeTLS,
@@ -325,7 +328,7 @@ func TestPopulateSourceIdentity_UpdatesExistingPlaceholder(t *testing.T) {
 	r := &SwiftMigrationReconciler{Client: c, Scheme: scheme, SystemNamespace: sysNS}
 	ctx := context.Background()
 
-	if err := r.populateSourceIdentity(ctx, guest, "worker-1"); err != nil {
+	if err := r.populateSourceIdentity(ctx, mig, guest, "worker-1"); err != nil {
 		t.Fatalf("populateSourceIdentity: %v", err)
 	}
 	var s corev1.Secret
@@ -340,9 +343,65 @@ func TestPopulateSourceIdentity_UpdatesExistingPlaceholder(t *testing.T) {
 func TestPopulateSourceIdentity_MissingSourceErrors(t *testing.T) {
 	scheme := testScheme(t)
 	guest := &swiftv1alpha1.SwiftGuest{ObjectMeta: metav1.ObjectMeta{Name: "guest", Namespace: "team-a", UID: "guest-uid"}}
+	mig := newMigrationWithUID("m", "team-a", "mig-uid-1")
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(guest).Build()
 	r := &SwiftMigrationReconciler{Client: c, Scheme: scheme, SystemNamespace: "kubeswift-system"}
-	if err := r.populateSourceIdentity(context.Background(), guest, "worker-1"); err == nil {
+	if err := r.populateSourceIdentity(context.Background(), mig, guest, "worker-1"); err == nil {
 		t.Errorf("missing source node identity must error; got nil")
+	}
+}
+
+// The retry budget must last long enough for a slow sidecar: a failure reported
+// right after the send waits, and the attempt number only moves on afterwards.
+func TestSendRetryWait(t *testing.T) {
+	now := time.Now()
+	at := func(ago time.Duration) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+			annotationMigrationActionAt: now.Add(-ago).UTC().Format(time.RFC3339Nano),
+		}}}
+	}
+	for name, tc := range map[string]struct {
+		pod  *corev1.Pod
+		n    int32
+		want time.Duration
+	}{
+		"first attempt, just failed": {at(0), 1, time.Second},
+		"third attempt":              {at(time.Second), 3, 2 * time.Second},
+		"capped":                     {at(0), 9, 5 * time.Second},
+		"clock behind":               {at(-time.Hour), 2, 2 * time.Second},
+		"no time recorded":           {&corev1.Pod{}, 1, 0},
+		"no pod":                     {nil, 1, 0},
+	} {
+		if got := sendRetryWait(tc.pod, tc.n, now); got != tc.want {
+			t.Errorf("%s: got %s, want %s", name, got, tc.want)
+		}
+	}
+	if got := sendRetryWait(at(3*time.Second), 2, now); got > 0 {
+		t.Errorf("an attempt older than its hold still waits %s", got)
+	}
+
+	var total time.Duration
+	for n := int32(1); n < maxMTLSSendRetries; n++ {
+		total += sendRetryWait(at(0), n, now)
+	}
+	if total < 30*time.Second {
+		t.Errorf("the retry budget spans only %s", total)
+	}
+}
+
+func TestStopAndCopyLive_SrcFailed_MTLS_WaitsBeforeRetry(t *testing.T) {
+	r, mig := srcFailedReconciler(t, true, 2, "send_migration: connection_refused", false)
+	var src corev1.Pod
+	if err := r.Get(context.Background(), types.NamespacedName{Namespace: mig.Namespace, Name: mig.Spec.GuestRef.Name}, &src); err != nil {
+		t.Fatal(err)
+	}
+	src.Annotations[annotationMigrationActionAt] = time.Now().UTC().Format(time.RFC3339Nano)
+	if err := r.Update(context.Background(), &src); err != nil {
+		t.Fatal(err)
+	}
+	status := mig.Status.DeepCopy()
+	res := r.handleStopAndCopyLive(context.Background(), mig, status)
+	if res.FailureReason != "" || status.SendAttempts != 2 || res.Requeue <= 0 || res.Requeue > 2*time.Second {
+		t.Errorf("want to hold attempt 2 for up to 2s; got attempts=%d requeue=%s reason=%q", status.SendAttempts, res.Requeue, res.FailureReason)
 	}
 }
