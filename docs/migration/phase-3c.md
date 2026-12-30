@@ -91,7 +91,8 @@ migration-eligible** launcher pod (at pod creation):
 
 A migration's destination pod gets the same idle client, next to the server that
 receives the guest. When a migration ends, its node key is removed from
-`<guest>-migration-identity`.
+`<guest>-migration-identity`, and the destination pod's copy of its node's key is
+removed from the namespace and from the pod.
 
 ---
 
@@ -161,6 +162,7 @@ and recoverable (no data loss).
 | `SourceSidecarNotReady` naming "the destination of an earlier migration" | An earlier mTLS migration from this pod failed, and its sidecar was created before KubeSwift v0.21.0: it keeps tunnelling to that migration's destination | Recycle the guest's pod (stop/start), then migrate again. Sidecars created since v0.21.0 follow each new destination |
 | Migration fails, `failureReason=MigrationIdentityNotReady` | A participating node's per-node identity Secret isn't issued yet | `kubectl get certificate -n kubeswift-system`; wait for cert-manager, or check the migration CA Issuer is Ready |
 | Migration fails, `failureReason=ReceiveDisconnect` after retries | Source sidecar never came up (rare timing race), or the dst is unreachable | The controller retries the send (up to 10 times, over about 35 seconds) while the source sidecar is not yet listening ("connection to 127.0.0.1:6790 never opened"); if it still fails, recycle the source pod |
+| Repeated `FailedMount` for `migration-tls` (`secret "kubeswift-migration-node-<node>" not found`) on a guest's launcher pod | The guest last live-migrated under KubeSwift v0.35.2 or earlier. Its pod still references a node identity that was deleted when the migration ended | See "Pods migrated by v0.35.2 or earlier" below |
 | Migration pathologically slow then fails | A CPU *limit* on the stunnel sidecar (do not add one — §5) | — |
 
 ### Migrating a guest again
@@ -174,6 +176,39 @@ that last live-migrated under one of those versions fails its next live
 migration with `SourceSidecarNotReady`, unharmed, and so blocks a drain of its
 node. Restart it once (stop/start). If a drain already created a migration that
 failed this way, delete that SwiftMigration too.
+
+### Pods migrated by v0.35.2 or earlier
+
+A guest's pod after an mTLS live migration run by v0.35.2 or earlier keeps the
+node key it received the guest with, and gets `FailedMount` events for it. The
+guest runs normally, but once the kubelet on its node restarts, the pod has no
+probes and no annotation updates. A live migration from it then fails with "the
+migration failed before its connection to the destination was established", the
+guest unharmed, and a drain of its node waits.
+
+The next live migration or a stop/start of the guest replaces the pod and ends
+this. If the kubelet has already restarted and the guest must not stop, create
+the missing Secret, empty, with the node name from the event:
+
+```bash
+kubectl apply -f - <<'EOF'
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kubeswift-migration-node-<node>
+  namespace: <guest-namespace>
+  labels:
+    app.kubernetes.io/component: migration-mtls
+    app.kubernetes.io/managed-by: kubeswift-controller-manager
+type: kubernetes.io/tls
+stringData: {tls.crt: "", tls.key: ""}
+EOF
+```
+
+kubectl warns that the certificate is empty; that is expected. The pod recovers
+within about three minutes and loses its copy of the key. Then live-migrate the
+guest (delete a failed drain migration first). The controller deletes the Secret
+when that migration ends.
 
 ---
 

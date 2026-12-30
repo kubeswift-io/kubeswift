@@ -370,6 +370,11 @@ func TestNewDstPod_MTLS_InjectsServerSidecar(t *testing.T) {
 			if v.Secret == nil || v.Secret.SecretName != "kubeswift-migration-node-worker-2" {
 				t.Errorf("identity volume must mount the DST node Secret kubeswift-migration-node-worker-2; got %+v", v.Secret)
 			}
+			// Deleted when the migration ends, while this pod lives on: a
+			// required Secret would fail every volume refresh from then on.
+			if v.Secret != nil && (v.Secret.Optional == nil || !*v.Secret.Optional) {
+				t.Error("the DST node Secret volume must be optional")
+			}
 		}
 		if v.Name == stunnelConfigVolumeName {
 			if v.ConfigMap == nil || v.ConfigMap.Name != stunnelConfigMapName {

@@ -32,7 +32,7 @@
 #   STUNNEL_INPUT_DIR   downward-API input dir (client)  (default /etc/migration-input)
 #   STUNNEL_TLS_DIR     identity Secret mount            (default /etc/migration-tls)
 #   STUNNEL_RUNTIME_DIR writable dir for rendered config (default /tmp)
-#   STUNNEL_POLL_SECONDS client idle-poll interval       (default 2)
+#   STUNNEL_POLL_SECONDS interval between input checks   (default 2)
 #
 # Client inputs arrive as files (controller-stamped, downward-API + Secret):
 #   ${STUNNEL_INPUT_DIR}/dst-ip    destination pod IP   (TLS connect target)
@@ -92,13 +92,25 @@ render() {
 
 if [ "${ROLE}" = "server" ]; then
   # Destination: CHECK_HOST (expected SOURCE node SAN) arrives by env at
-  # container start; the identity Secret is mounted populated. The SAN pin
+  # container start. The SAN pin
   # closes the W-3c-4 subject-check gap - fail fast rather than render a
   # config that would accept any CA-signed peer.
   if [ -z "${CHECK_HOST:-}" ]; then
     echo "stunnel-sidecar: CHECK_HOST (expected peer node SAN) is required for server role" >&2
     exit 1
   fi
+  # The identity Secret is copied before the pod is created, but its volume is
+  # optional (the copy is deleted when the migration ends), so the container
+  # can start without the files. Wait for the kubelet to bring them.
+  trap 'exit 0' TERM INT
+  WAITED=""
+  until [ -s "${TLS_DIR}/tls.crt" ] && [ -s "${TLS_DIR}/tls.key" ] && [ -s "${TLS_DIR}/ca.crt" ]; do
+    [ -n "${WAITED}" ] || echo "stunnel-sidecar: server waiting for identity under ${TLS_DIR}" >&2
+    WAITED=1
+    sleep "${POLL_SECONDS}" &
+    wait $! 2>/dev/null || true
+  done
+  trap - TERM INT
   render "${CHECK_HOST}" ""
   echo "stunnel-sidecar: starting role=server peer-san=${CHECK_HOST}" >&2
   exec stunnel "${ACTIVE_CONF}"

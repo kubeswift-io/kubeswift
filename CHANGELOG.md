@@ -4,6 +4,29 @@ All notable changes to KubeSwift are documented here.
 
 ---
 
+## [Unreleased]
+
+### Upgrade
+
+- With `migration.mtls.enabled`, a guest that last live-migrated under v0.35.2 or earlier
+  keeps the problem fixed below until its next live migration or a stop/start. If the
+  kubelet on its node has restarted since, its next live migration fails, the guest
+  unharmed. Restart the guest, or repair the pod in place: see "Pods migrated by v0.35.2 or
+  earlier" in `docs/migration/phase-3c.md`.
+
+### Security
+
+- Under migration mTLS, a node's migration key no longer stays mounted in the launcher pod
+  that received a guest. It was deleted from the namespace when the migration ended, but
+  the pod kept its copy for as long as it ran.
+
+### Fixed
+
+- Under migration mTLS, a guest can live-migrate again after the kubelet on its node has
+  restarted. A pod that had received a guest got no more probes or annotation updates
+  after a kubelet restart, so the next live migration or drain failed.
+- Such pods no longer get repeated `FailedMount` events for `migration-tls`.
+
 ## [v0.35.2] — 2026-12-30
 
 A drain or live migration no longer fails because the destination node is still pulling
