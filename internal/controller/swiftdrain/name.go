@@ -18,7 +18,8 @@ const maxMigrationNameLen = 63
 // draining guestName off nodeName. Deterministic per (guest, node) so the
 // eviction API's 5s retries reuse the same migration object; a later drain
 // of a DIFFERENT node yields a different name (the node is folded into the
-// hash). Bounded to a valid label value.
+// hash). A later drain of the SAME node reuses the name: the controller first
+// removes the finished migration (guestReturned). Bounded to a valid label value.
 func drainMigrationName(guestName, nodeName string) string {
 	suffix := "-drain-" + shortHash(guestName+"|"+nodeName)
 	if len(guestName)+len(suffix) <= maxMigrationNameLen {

@@ -201,6 +201,7 @@ the drain waits until you move them.
 | Namespace left out by `webhook.evictionNamespaceSelector` | webhook not called → the PDB blocks a guest's eviction (429); no auto-migration |
 | No schedulable target | webhook keeps denying with a clear message; drain stalls; free capacity or `--force` |
 | Migration fails mid-drain | marker stays; `SwiftMigration` shows the failure; webhook keeps denying (VM unharmed — live pre-copy never pauses the source). `kubectl delete swiftmigration <name>` to retry, or handle manually |
+| Node drained again after the guest came back | the finished migration of the earlier drain is removed (event `DrainMigrationReplaced`) and a new one is created. v0.35.0 and earlier wait until its 1 h TTL ends: `kubectl delete swiftmigration <name>` |
 | `drainPolicy: Block` / `migration.enabled=false` | deny with a manual-handling message; move the guest manually or `--force` |
 | GPU guest, no vfio-ready GPU target | webhook marks it, but the drain controller finds no GPU target with capacity → no migration, drain stalls; free a GPU node or load `vfio-pci` on one |
 | SR-IOV NIC guest | deny with a manual-handling message (no marker); not auto-evacuated (NIC reattach out of scope) |
