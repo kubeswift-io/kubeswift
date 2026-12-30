@@ -238,6 +238,9 @@ func (r *SwiftMigrationReconciler) handleCancellation(
 	if err := r.cleanupCopiedNodeIdentities(ctx, mig); err != nil {
 		return ctrl.Result{}, fmt.Errorf("cleanup copied node identities on cancellation: %w", err)
 	}
+	if err := r.clearSourceIdentity(ctx, mig); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	if r.Recorder != nil {
 		reason := ReasonCancelled

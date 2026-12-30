@@ -219,9 +219,9 @@ const (
 	// 3c, Option B) when live-migration mTLS is enabled but the source pod
 	// lacks a client-role migration-stunnel sidecar. Happens when the
 	// source pod predates mTLS enablement (the sidecar is only injected on
-	// newly created launcher pods) or is a post-cutover destination pod
-	// from a prior migration (server-role sidecar; chain migrations under
-	// mTLS need a pod recycle). Also set when the source pod's sidecar
+	// newly created launcher pods) or was built as the destination of an
+	// earlier migration by a KubeSwift version that gave destination pods
+	// only the server sidecar. Also set when the source pod's sidecar
 	// predates input following and was already pointed at an earlier
 	// migration's destination. Operators recycle the guest's pod and
 	// retry. Untyped string (TFU #21).

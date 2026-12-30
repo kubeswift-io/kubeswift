@@ -159,6 +159,32 @@ func sourceStunnelVolumes(guestName string) []corev1.Volume {
 	}
 }
 
+// MigrationDestinationClient returns the idle TLS client sidecar and its
+// volumes for a migration's destination pod. It is the source sidecar under
+// the names a pod that also carries the TLS server needs: once the guest runs
+// there, this client is what lets it live-migrate again. The stunnel-config
+// volume is shared with the server, so it is not returned.
+func MigrationDestinationClient(guestName string) (corev1.Container, []corev1.Volume) {
+	c := sourceStunnelSidecar()
+	c.Name = migrationsidecar.ClientContainerName
+	for i := range c.VolumeMounts {
+		if c.VolumeMounts[i].Name == migrationsidecar.CertVolumeName {
+			c.VolumeMounts[i].Name = migrationsidecar.ClientCertVolumeName
+		}
+	}
+	var vols []corev1.Volume
+	for _, v := range sourceStunnelVolumes(guestName) {
+		switch v.Name {
+		case migrationsidecar.ConfigVolumeName:
+			continue
+		case migrationsidecar.CertVolumeName:
+			v.Name = migrationsidecar.ClientCertVolumeName
+		}
+		vols = append(vols, v)
+	}
+	return c, vols
+}
+
 // applyMigrationSourceSidecar appends the idle source stunnel client
 // sidecar and its three volumes to the launcher pod, and sets the
 // secured-mode env on the launcher container. Idempotent: a pod that

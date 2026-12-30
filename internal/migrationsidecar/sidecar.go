@@ -30,6 +30,14 @@ const (
 	// never mistake it.
 	ContainerName = "migration-stunnel"
 
+	// ClientContainerName is the TLS client sidecar on a migration's
+	// DESTINATION pod, next to the server (which has ContainerName). Once the
+	// guest runs there, the pod is the source of its next migration. The
+	// server keeps ContainerName so that a controller from before the client
+	// was added still sees a server there, and refuses the next migration
+	// instead of copying a pod it does not understand.
+	ClientContainerName = "migration-stunnel-client"
+
 	// ConfigMapName carries server.conf + client.conf (PR 2). Provisioned
 	// in the system namespace by the Helm chart / kustomize overlay and
 	// copied into guest namespaces by the SwiftGuest controller.
@@ -45,6 +53,10 @@ const (
 	ConfigVolumeName = "migration-stunnel-config"
 	CertVolumeName   = "migration-tls"
 	InputVolumeName  = "migration-input"
+
+	// ClientCertVolumeName is the per-guest identity on a destination pod,
+	// where CertVolumeName is the node identity its server presents.
+	ClientCertVolumeName = "migration-tls-client"
 
 	// Env keys the entrypoint reads.
 	EnvRole      = "STUNNEL_ROLE"
@@ -84,6 +96,11 @@ const (
 	// the writer (swiftmigration) and the reader (this volume) in lockstep.
 	AnnotationDstPodIP = "kubeswift.io/migration-dst-ip"
 	AnnotationPeerSAN  = "kubeswift.io/migration-peer-san"
+
+	// AnnotationIdentityMigration, on the per-guest identity Secret, is the
+	// UID of the migration that last wrote a node identity into it. Only that
+	// migration clears it when it ends.
+	AnnotationIdentityMigration = "kubeswift.io/migration-uid"
 
 	// Downward-API projected file names under InputDir (what the entrypoint
 	// reads).

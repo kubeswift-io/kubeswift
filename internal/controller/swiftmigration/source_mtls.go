@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -13,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	migrationv1alpha1 "github.com/kubeswift-io/kubeswift/api/migration/v1alpha1"
 	swiftv1alpha1 "github.com/kubeswift-io/kubeswift/api/swift/v1alpha1"
 	"github.com/kubeswift-io/kubeswift/internal/controller/migrationcert"
 	"github.com/kubeswift-io/kubeswift/internal/controller/swiftguest"
@@ -33,39 +35,70 @@ import (
 //     consumed in stopandcopy_live) is the residual-race safety net.
 
 // maxMTLSSendRetries bounds how many times the controller re-issues the
-// send-action while the source mTLS sidecar is still coming up. Each retry
-// is one substatePreSend->substateSendPending cycle (a few reconciles at
-// stopAndCopyLivePollInterval); ~10 covers kubelet downward-API + Secret
-// propagation on a slow-sync cluster. spec.timeout is the hard outer cap.
+// send-action while the source mTLS sidecar is still coming up. Spaced by
+// sendRetryWait, 10 attempts span about 35 seconds, which covers kubelet
+// downward-API + Secret propagation and the sidecar's 2-second poll on a slow
+// cluster. spec.timeout is the hard outer cap.
 const maxMTLSSendRetries = 10
 
-// sourcePodMTLSReady reports whether the source pod is ready to act as the
-// TLS CLIENT for an mTLS migration: it must carry a migration-stunnel
-// sidecar whose STUNNEL_ROLE is "client". Two cases fail this:
+// annotationMigrationActionAt records when the controller wrote the action on
+// the pod. Only the controller reads it (sendRetryWait).
+const annotationMigrationActionAt = "kubeswift.io/migration-action-at"
+
+// sendRetryWait returns how long to wait before replacing failed send attempt
+// n with the next one: each is held n seconds, at most 5, from when it was
+// written. A pod without a readable time is retried at once.
+func sendRetryWait(srcPod *corev1.Pod, n int32, now time.Time) time.Duration {
+	if srcPod == nil {
+		return 0
+	}
+	at, err := time.Parse(time.RFC3339Nano, srcPod.Annotations[annotationMigrationActionAt])
+	if err != nil {
+		return 0
+	}
+	hold := min(time.Duration(n)*time.Second, 5*time.Second)
+	return min(at.Add(hold).Sub(now), hold)
+}
+
+// sourceClientSidecar returns the source pod's TLS client sidecar, or nil. It
+// has one of two names: ContainerName on a pod the SwiftGuest controller built,
+// ClientContainerName on the destination pod of an earlier migration, whose
+// ContainerName is the server.
+func sourceClientSidecar(srcPod *corev1.Pod) *corev1.Container {
+	for i := range srcPod.Spec.Containers {
+		c := &srcPod.Spec.Containers[i]
+		if c.Name != migrationsidecar.ContainerName && c.Name != migrationsidecar.ClientContainerName {
+			continue
+		}
+		if containerEnv(c, migrationsidecar.EnvRole) == migrationsidecar.RoleClient {
+			return c
+		}
+	}
+	return nil
+}
+
+func containerEnv(c *corev1.Container, name string) string {
+	for _, e := range c.Env {
+		if e.Name == name {
+			return e.Value
+		}
+	}
+	return ""
+}
+
+// sourcePodMTLSReady reports whether the source pod can act as the TLS CLIENT
+// for an mTLS migration. Two kinds of pod cannot, until the guest is restarted:
 //
-//   - the source pod predates mTLS enablement (no sidecar at all — the
-//     SwiftGuest controller only injects it on newly created pods), or
-//   - the source pod is a post-cutover DESTINATION pod from a prior
-//     migration (it carries a SERVER-role sidecar; chain migrations under
-//     mTLS need a pod recycle first — the role is immutable).
+//   - one that predates mTLS enablement (no sidecar at all: the SwiftGuest
+//     controller only injects it on newly created pods), and
+//   - the destination pod of a migration run by a KubeSwift version that gave
+//     it only the server sidecar.
 //
 // Failing fast here turns a confusing ~60s retry-then-timeout (the source
 // CH would keep hitting a local port with no client listening) into a
-// single clear admission-time failure with a recycle hint.
+// single clear admission-time failure with a restart hint.
 func sourcePodMTLSReady(srcPod *corev1.Pod) bool {
-	for i := range srcPod.Spec.Containers {
-		c := &srcPod.Spec.Containers[i]
-		if c.Name != migrationsidecar.ContainerName {
-			continue
-		}
-		for _, e := range c.Env {
-			if e.Name == migrationsidecar.EnvRole {
-				return e.Value == migrationsidecar.RoleClient
-			}
-		}
-		return false // sidecar present but no role env (treat as not client-ready)
-	}
-	return false // no sidecar
+	return sourceClientSidecar(srcPod) != nil
 }
 
 // sourceSidecarStale reports whether the source pod's client sidecar is one
@@ -79,19 +112,8 @@ func sourceSidecarStale(srcPod *corev1.Pod) bool {
 	if srcPod.Annotations[migrationsidecar.AnnotationDstPodIP] == "" {
 		return false
 	}
-	for i := range srcPod.Spec.Containers {
-		c := &srcPod.Spec.Containers[i]
-		if c.Name != migrationsidecar.ContainerName {
-			continue
-		}
-		for _, e := range c.Env {
-			if e.Name == migrationsidecar.EnvFollowInputs {
-				return e.Value != migrationsidecar.EnvFollowInputsValue
-			}
-		}
-		return true
-	}
-	return false
+	c := sourceClientSidecar(srcPod)
+	return c != nil && containerEnv(c, migrationsidecar.EnvFollowInputs) != migrationsidecar.EnvFollowInputsValue
 }
 
 // isLocalStunnelNotReady reports whether a src-side migration-status-detail
@@ -194,7 +216,10 @@ func (r *SwiftMigrationReconciler) stampSourceMigrationInputs(ctx context.Contex
 // the placeholder's Data when present, create it (guest-owned) if the
 // SwiftGuest controller hasn't yet. Never errors the migration on an
 // already-equal Secret (idempotent across reconciles).
-func (r *SwiftMigrationReconciler) populateSourceIdentity(ctx context.Context, guest *swiftv1alpha1.SwiftGuest, srcNode string) error {
+//
+// The Secret records mig's UID, so that clearSourceIdentity empties it for
+// this migration and not for one that has reused it since.
+func (r *SwiftMigrationReconciler) populateSourceIdentity(ctx context.Context, mig *migrationv1alpha1.SwiftMigration, guest *swiftv1alpha1.SwiftGuest, srcNode string) error {
 	srcKey := types.NamespacedName{Namespace: r.SystemNamespace, Name: migrationcert.MigrationNodeSecretName(srcNode)}
 	var source corev1.Secret
 	if err := r.Get(ctx, srcKey, &source); err != nil {
@@ -215,10 +240,15 @@ func (r *SwiftMigrationReconciler) populateSourceIdentity(ctx context.Context, g
 	var existing corev1.Secret
 	err := r.Get(ctx, key, &existing)
 	if err == nil {
-		if secretBytesEqual(existing.Data, data) {
+		if secretBytesEqual(existing.Data, data) &&
+			existing.Annotations[migrationsidecar.AnnotationIdentityMigration] == string(mig.UID) {
 			return nil
 		}
 		existing.Data = data
+		if existing.Annotations == nil {
+			existing.Annotations = map[string]string{}
+		}
+		existing.Annotations[migrationsidecar.AnnotationIdentityMigration] = string(mig.UID)
 		if uerr := r.Update(ctx, &existing); uerr != nil {
 			return fmt.Errorf("update per-guest migration identity %s: %w", key, uerr)
 		}
@@ -238,6 +268,9 @@ func (r *SwiftMigrationReconciler) populateSourceIdentity(ctx context.Context, g
 				"app.kubernetes.io/managed-by": "kubeswift-controller-manager",
 				"swift.kubeswift.io/guest":     guest.Name,
 			},
+			Annotations: map[string]string{
+				migrationsidecar.AnnotationIdentityMigration: string(mig.UID),
+			},
 		},
 		Type: corev1.SecretTypeOpaque,
 		Data: data,
@@ -250,6 +283,40 @@ func (r *SwiftMigrationReconciler) populateSourceIdentity(ctx context.Context, g
 			return nil
 		}
 		return fmt.Errorf("create per-guest migration identity %s: %w", key, cerr)
+	}
+	return nil
+}
+
+// clearSourceIdentity empties the per-guest identity Secret once mig has
+// ended, so the source node's private key does not stay in the guest's
+// namespace. The Secret itself stays: the guest's launcher pod mounts it, and
+// the next migration fills it again.
+//
+// A Secret another migration has filled since is left alone. The Update
+// carries the resourceVersion that was read, so losing that race is a conflict
+// and not an emptied Secret under a running migration.
+func (r *SwiftMigrationReconciler) clearSourceIdentity(ctx context.Context, mig *migrationv1alpha1.SwiftMigration) error {
+	if !r.MigrationMTLSEnabled {
+		return nil
+	}
+	key := types.NamespacedName{
+		Namespace: mig.Namespace,
+		Name:      swiftguest.PerGuestMigrationIdentitySecretName(mig.Spec.GuestRef.Name),
+	}
+	var sec corev1.Secret
+	if err := r.Get(ctx, key, &sec); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if len(sec.Data) == 0 || sec.Labels["app.kubernetes.io/component"] != "migration-mtls" {
+		return nil
+	}
+	// No UID: filled by a controller from before it was recorded.
+	if uid := sec.Annotations[migrationsidecar.AnnotationIdentityMigration]; uid != "" && uid != string(mig.UID) {
+		return nil
+	}
+	sec.Data = nil
+	if err := r.Update(ctx, &sec); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("clear per-guest migration identity %s: %w", key, err)
 	}
 	return nil
 }
