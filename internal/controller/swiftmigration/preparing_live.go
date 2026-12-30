@@ -22,7 +22,7 @@ import (
 // to reach Ready before we transition the migration to Failed with
 // FailureReason=DstNeverReady. Per design §2.3 Preparing actions
 // step 5: "Up to ~60s budget; if not Ready in 60s, transition to
-// Failed".
+// Failed". Image pulls are not counted (preparingLivePullLimit).
 const preparingLiveReadyBudget = 60 * time.Second
 
 // preparingLivePollInterval is the requeue cadence while waiting for
@@ -58,7 +58,7 @@ const (
 //     - does not exist → construct via newDstPod and Create
 //  5. Check dst pod readiness:
 //     - Ready → advance to StopAndCopy
-//     - Not Ready + within 60s budget → phaseRequeue
+//     - Not Ready + within 60s budget (image pulls not counted) → phaseRequeue
 //     - Not Ready + budget exceeded → Failed with DstNeverReady, the
 //     message saying why the pod is not Ready
 //
@@ -312,14 +312,18 @@ func (r *SwiftMigrationReconciler) handlePreparingLive(
 		return phaseAdvance()
 	}
 
-	// Not Ready yet — check 60s budget. The failure message says why the pod
-	// is not Ready, from its status and recent Warning events
-	// (dst_not_ready.go). A cause such as a volume the storage would not
-	// attach to the target node is otherwise recorded only against the pod,
-	// which the failure then deletes (onTerminalPhase).
-	if status.PreparingStartedAt != nil &&
-		time.Since(status.PreparingStartedAt.Time) > preparingLiveReadyBudget {
-		msg := fmt.Sprintf("destination pod %q never reached Ready within %s budget", existingDst.Name, preparingLiveReadyBudget)
+	// Not Ready yet — check the 60s budget, image pulls excluded
+	// (dst_image_pull.go). The failure message says why the pod is not Ready,
+	// from its status and recent Warning events (dst_not_ready.go). A cause
+	// such as a volume the storage would not attach to the target node is
+	// otherwise recorded only against the pod, which the failure then deletes
+	// (onTerminalPhase).
+	var wait dstReadyWait
+	if status.PreparingStartedAt != nil {
+		wait = r.checkDstReadyWait(ctx, &existingDst, status.PreparingStartedAt.Time)
+	}
+	if wait.exceeded != "" {
+		msg := fmt.Sprintf("destination pod %q %s", existingDst.Name, wait.exceeded)
 		if cause := r.podNotReadyCause(ctx, &existingDst); cause != "" {
 			msg += ": " + cause
 		}
@@ -329,6 +333,22 @@ func (r *SwiftMigrationReconciler) handlePreparingLive(
 		res := phaseFailure(msg, migrationv1alpha1.FailureReasonDstNeverReady)
 		res.Reported = true
 		return res
+	}
+	if wait.pulling {
+		// The pull can outlast a short spec.timeout, which the 60s budget
+		// alone never did.
+		if timeoutExceeded(mig, status) {
+			res := timeoutFailure(mig)
+			res.FailureMsg += fmt.Sprintf("; destination pod %q was still pulling images", existingDst.Name)
+			return res
+		}
+		detail := phaseDetailLivePreparingPulling
+		if failed := imagePullFailureDetail(&existingDst); failed != "" {
+			detail += ": " + failed
+		}
+		setReadyCondition(status, metav1.ConditionFalse, ReasonPreparing, detail)
+		setPhaseDetail(status, detail)
+		return phaseRequeue(preparingLivePollInterval)
 	}
 
 	// Within budget; surface waiting state and requeue.

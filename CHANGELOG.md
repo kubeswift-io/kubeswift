@@ -4,6 +4,17 @@ All notable changes to KubeSwift are documented here.
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- A live migration no longer fails with `DstNeverReady` because the destination node is
+  still pulling the launcher image. Pull time is not counted against the 60 s the
+  destination pod has to become Ready; it has its own limit of 10 minutes. The first
+  drain after a chart upgrade could fail this way, and then waited until the failed
+  SwiftMigration was deleted. A pull that keeps failing now fails the migration after
+  10 minutes instead of 60 s, with the error in `phaseDetail` meanwhile.
+
 ## [v0.35.1] — 2026-12-30
 
 Guests can live-migrate repeatedly with migration mTLS on, and a node can be drained
