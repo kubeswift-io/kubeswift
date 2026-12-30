@@ -4,6 +4,43 @@ All notable changes to KubeSwift are documented here.
 
 ---
 
+## [v0.35.1] — 2026-12-30
+
+Guests can live-migrate repeatedly with migration mTLS on, and a node can be drained
+again when guests have come back to it.
+
+### Upgrade
+
+- No CRD, chart value or image added or changed. No launcher restarts. As after every
+  chart upgrade, guests on an earlier launcher report `LauncherUpToDate=False`.
+- **With `migration.mtls.enabled`, a guest that last live-migrated under v0.35.0 or
+  earlier needs one restart** (stop/start) before it can live-migrate again. Until then
+  its next live migration fails with `SourceSidecarNotReady`, the guest unharmed, and a
+  drain of its node waits. If a drain already created a migration that failed this way,
+  delete that SwiftMigration after the restart.
+- With mTLS on, each launcher pod created by a live migration requests another 50m CPU
+  and 32Mi memory.
+- After a rollback, the older controller refuses to live-migrate a guest that this
+  version moved, until the guest is restarted.
+
+### Security
+
+- The source node's migration key is removed from `<guest>-migration-identity` when the
+  migration that put it there ends (#1098). It used to stay in the guest's namespace. A
+  key left by an earlier version is removed when that guest's next migration ends.
+
+### Fixed
+
+- A guest can live-migrate any number of times under mTLS without a restart (#1098). A
+  migration's destination pod could receive a guest but not send it, so the next live
+  migration failed with `SourceSidecarNotReady`.
+- Live migration under mTLS waits longer for the source sidecar (#1098). The ten send
+  retries could be used up in about two seconds; they now take about 35.
+- Draining a node again within an hour no longer stalls when a guest has come back to it
+  (#1099). The drain waited on the finished migration of the first drain. That migration
+  is now removed (event `DrainMigrationReplaced`) and a new one is created. This happened
+  with or without mTLS.
+
 ## [v0.35.0] — 2026-12-28
 
 A guest's only network interface can sit on a plain L2 network that has its own
