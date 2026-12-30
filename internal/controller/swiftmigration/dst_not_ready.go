@@ -177,12 +177,11 @@ func podStatusNotReadyCause(pod *corev1.Pod) []string {
 	return parts
 }
 
-// podWarningEvents returns pod's most recent Warning events, latest first, one
-// per reason, at most notReadyMaxEvents. Events are listed through the uncached
+// podEvents returns the events about pod. They are listed through the uncached
 // APIReader and only for this pod, so no informer holds every Event in the
 // cluster; with no APIReader, or when the list fails (an install whose role
-// lacks events list), there are none and the pod's status is reported alone.
-func (r *SwiftMigrationReconciler) podWarningEvents(ctx context.Context, pod *corev1.Pod) []string {
+// lacks events list), there are none.
+func (r *SwiftMigrationReconciler) podEvents(ctx context.Context, pod *corev1.Pod) []corev1.Event {
 	if r.APIReader == nil {
 		return nil
 	}
@@ -191,23 +190,32 @@ func (r *SwiftMigrationReconciler) podWarningEvents(ctx context.Context, pod *co
 		client.InNamespace(pod.Namespace),
 		client.MatchingFields{eventInvolvedObjectNameField: pod.Name},
 	); err != nil {
-		log.FromContext(ctx).Info("could not list the pod's events; reporting its status only",
+		log.FromContext(ctx).Info("could not list the pod's events; using its status only",
 			"pod", pod.Name, "error", err.Error())
 		return nil
 	}
-
-	warnings := make([]*corev1.Event, 0, len(events.Items))
-	for i := range events.Items {
-		ev := &events.Items[i]
-		if ev.Type != corev1.EventTypeWarning || ev.InvolvedObject.Kind != "Pod" {
-			continue
-		}
+	own := events.Items[:0]
+	for _, ev := range events.Items {
 		// An offline migration's destination pod has its source pod's name;
 		// the UID keeps the source pod's events out.
-		if pod.UID != "" && ev.InvolvedObject.UID != pod.UID {
+		if ev.InvolvedObject.Kind != "Pod" || (pod.UID != "" && ev.InvolvedObject.UID != pod.UID) {
 			continue
 		}
-		warnings = append(warnings, ev)
+		own = append(own, ev)
+	}
+	return own
+}
+
+// podWarningEvents returns pod's most recent Warning events, latest first, one
+// per reason, at most notReadyMaxEvents. With no events to read (podEvents) the
+// pod's status is reported alone.
+func (r *SwiftMigrationReconciler) podWarningEvents(ctx context.Context, pod *corev1.Pod) []string {
+	events := r.podEvents(ctx, pod)
+	warnings := make([]*corev1.Event, 0, len(events))
+	for i := range events {
+		if events[i].Type == corev1.EventTypeWarning {
+			warnings = append(warnings, &events[i])
+		}
 	}
 	// Latest first; the name breaks ties so the same events give the same
 	// message.

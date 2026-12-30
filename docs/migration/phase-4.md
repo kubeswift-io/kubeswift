@@ -200,6 +200,7 @@ the drain waits until you move them.
 | Webhook up, but it cannot read the pod | eviction allowed by the webhook; a guest's PDB still blocks it (429), and the next retry marks the guest |
 | Namespace left out by `webhook.evictionNamespaceSelector` | webhook not called → the PDB blocks a guest's eviction (429); no auto-migration |
 | No schedulable target | webhook keeps denying with a clear message; drain stalls; free capacity or `--force` |
+| Target node does not have the launcher image yet | the migration waits for the pull, up to 10 min, and the drain with it. v0.35.1 and earlier fail with `DstNeverReady` after 60 s: `kubectl delete swiftmigration <name>` once the image is on the node |
 | Migration fails mid-drain | marker stays; `SwiftMigration` shows the failure; webhook keeps denying (VM unharmed — live pre-copy never pauses the source). `kubectl delete swiftmigration <name>` to retry, or handle manually |
 | Node drained again after the guest came back | the finished migration of the earlier drain is removed (event `DrainMigrationReplaced`) and a new one is created. v0.35.0 and earlier wait until its 1 h TTL ends: `kubectl delete swiftmigration <name>` |
 | `drainPolicy: Block` / `migration.enabled=false` | deny with a manual-handling message; move the guest manually or `--force` |
