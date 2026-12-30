@@ -26,9 +26,10 @@ import (
 // with Secret read to pick up.
 //
 // Safe to delete at the terminal transition even though the destination pod
-// (now the guest's launcher) still references the Secret as a volume: launcher
-// pods use restartPolicy=Never, so kubelet never remounts, and any later
-// migration re-creates the copy (create-if-absent) before its pod is built.
+// (now the guest's launcher) still references the Secret as a volume: the volume
+// is optional (dstStunnelVolumes), so the kubelet's next refresh empties it and
+// takes the key out of the pod too, and any later migration re-creates the copy
+// (create-if-absent) before its pod is built.
 // Best-effort and idempotent: an already-absent Secret is success. Only Secrets
 // carrying the migration-mtls managed-by labels are touched.
 func (r *SwiftMigrationReconciler) cleanupCopiedNodeIdentities(
@@ -50,7 +51,8 @@ func (r *SwiftMigrationReconciler) cleanupCopiedNodeIdentities(
 
 	// Nodes still needed by another migration in this namespace that is not
 	// terminal (its pods may still mount the copy, or it may re-create it). A
-	// terminal migration's launcher never remounts, so it does not pin the copy.
+	// terminal migration's launcher no longer needs it, so it does not pin the
+	// copy.
 	var migs migrationv1alpha1.SwiftMigrationList
 	if err := r.List(ctx, &migs, client.InNamespace(mig.Namespace)); err != nil {
 		return err

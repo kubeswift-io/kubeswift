@@ -113,7 +113,17 @@ func dstStunnelSidecar(srcNodeSAN string) corev1.Container {
 // dstStunnelVolumes returns the two pod volumes the dst sidecar mounts:
 // the shared stunnel-config ConfigMap and this node's per-node identity
 // Secret (dstSecretName = migrationcert.MigrationNodeSecretName(dstNode)).
+//
+// The Secret is optional because it is deleted when the migration ends
+// (cleanupCopiedNodeIdentities) and the pod lives on as the guest's launcher.
+// The kubelet refreshes a pod's volumes for as long as it runs. Were the Secret
+// required, each refresh would fail: a FailedMount event every time, the node's
+// key left in the pod's mount, and, once the kubelet restarts, no more probes
+// or annotation updates for the pod, so its next migration could not start.
+// Optional, the refresh empties the mount. The Secret is copied before the pod
+// is created; the sidecar waits for the files if they are late.
 func dstStunnelVolumes(dstSecretName string) []corev1.Volume {
+	optional := true
 	return []corev1.Volume{
 		{
 			Name: stunnelConfigVolumeName,
@@ -128,6 +138,7 @@ func dstStunnelVolumes(dstSecretName string) []corev1.Volume {
 			VolumeSource: corev1.VolumeSource{
 				Secret: &corev1.SecretVolumeSource{
 					SecretName: dstSecretName,
+					Optional:   &optional,
 				},
 			},
 		},
