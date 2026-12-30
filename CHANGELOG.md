@@ -4,16 +4,27 @@ All notable changes to KubeSwift are documented here.
 
 ---
 
-## [Unreleased]
+## [v0.35.2] — 2026-12-30
+
+A drain or live migration no longer fails because the destination node is still pulling
+the launcher image.
+
+### Upgrade
+
+- No CRD, chart value or image added or changed. No launcher restarts. As after every
+  chart upgrade, guests on an earlier launcher report `LauncherUpToDate=False`.
+- A pull that keeps failing now fails a live migration after 10 minutes instead of 60 s.
+  `phaseDetail` shows the error meanwhile.
+- If a drain on an earlier version already failed with `DstNeverReady`, delete that
+  SwiftMigration after the upgrade. The drain then creates a new one.
 
 ### Fixed
 
 - A live migration no longer fails with `DstNeverReady` because the destination node is
-  still pulling the launcher image. Pull time is not counted against the 60 s the
-  destination pod has to become Ready; it has its own limit of 10 minutes. The first
-  drain after a chart upgrade could fail this way, and then waited until the failed
-  SwiftMigration was deleted. A pull that keeps failing now fails the migration after
-  10 minutes instead of 60 s, with the error in `phaseDetail` meanwhile.
+  still pulling the launcher image (#1101). Pull time is not counted against the 60 s the
+  destination pod has to become Ready; it has its own limit of 10 minutes, and a shorter
+  `spec.timeout` still applies. The first drain after a chart upgrade could fail this
+  way, and then waited until the failed SwiftMigration was deleted.
 
 ## [v0.35.1] — 2026-12-30
 
