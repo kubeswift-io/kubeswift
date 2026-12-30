@@ -34,6 +34,7 @@ import (
 
 	migrationv1alpha1 "github.com/kubeswift-io/kubeswift/api/migration/v1alpha1"
 	swiftv1alpha1 "github.com/kubeswift-io/kubeswift/api/swift/v1alpha1"
+	"github.com/kubeswift-io/kubeswift/internal/controller/swiftguest"
 	"github.com/kubeswift-io/kubeswift/internal/metrics"
 )
 
@@ -117,14 +118,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// its launcher failed): the eviction webhook lets an exited launcher go,
 	// so the drain needs nothing from us. Migrating it would only boot the
 	// stopped guest on the target (or wait out the migration timeout).
-	if guest.Status.Phase == swiftv1alpha1.SwiftGuestPhaseStopped ||
-		guest.Status.Phase == swiftv1alpha1.SwiftGuestPhaseFailed {
-		if err := r.clearMarker(ctx, &guest); err != nil {
-			return ctrl.Result{}, err
-		}
-		r.event(&guest, corev1.EventTypeNormal, "DrainNotNeeded",
-			fmt.Sprintf("guest is %s (no VM running on %q); nothing to migrate, drain marker cleared", guest.Status.Phase, drainingNode))
-		return ctrl.Result{}, nil
+	if noVMRunning(&guest) {
+		return ctrl.Result{}, r.clearMarkerNotNeeded(ctx, &guest, drainingNode)
 	}
 
 	// No drain migration yet. If some OTHER migration is already in flight for
@@ -153,6 +148,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 func (r *Reconciler) observeMigration(ctx context.Context, guest *swiftv1alpha1.SwiftGuest, mig *migrationv1alpha1.SwiftMigration, drainingNode string) (ctrl.Result, error) {
 	switch mig.Status.Phase {
 	case migrationv1alpha1.SwiftMigrationPhaseCompleted:
+		// The name is fixed per guest and node, so this can be the record of an
+		// earlier drain, kept until its TTL, of a guest that has since come
+		// back. Remove it: the next reconcile creates this drain's migration.
+		returned, err := r.guestReturned(ctx, guest, mig, drainingNode)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if returned {
+			if noVMRunning(guest) {
+				return ctrl.Result{}, r.clearMarkerNotNeeded(ctx, guest, drainingNode)
+			}
+			return r.deleteOldRecord(ctx, guest, mig, drainingNode)
+		}
 		// Cutover done; status.NodeName should flip to the target shortly.
 		// Requeue so the top-of-reconcile node check clears the marker.
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
@@ -171,6 +179,36 @@ func (r *Reconciler) observeMigration(ctx context.Context, guest *swiftv1alpha1.
 		// changes; nothing to do now.
 		return ctrl.Result{}, nil
 	}
+}
+
+// guestReturned reports whether the guest came back to drainingNode after mig
+// moved it away: its launcher pod there is newer than mig. The pod mig moved it
+// from is older, so a cutover this controller's cache has not caught up with
+// does not count.
+func (r *Reconciler) guestReturned(ctx context.Context, guest *swiftv1alpha1.SwiftGuest, mig *migrationv1alpha1.SwiftMigration, drainingNode string) (bool, error) {
+	pod, err := swiftguest.LauncherPod(ctx, r.Client, guest)
+	if err != nil {
+		return false, fmt.Errorf("get launcher pod of %q: %w", guest.Name, err)
+	}
+	return pod != nil && pod.Spec.NodeName == drainingNode &&
+		pod.CreationTimestamp.After(mig.CreationTimestamp.Time), nil
+}
+
+// deleteOldRecord removes the finished migration of an earlier drain, so that
+// its name is free for this one.
+func (r *Reconciler) deleteOldRecord(ctx context.Context, guest *swiftv1alpha1.SwiftGuest, mig *migrationv1alpha1.SwiftMigration, drainingNode string) (ctrl.Result, error) {
+	if mig.DeletionTimestamp == nil {
+		err := r.Delete(ctx, mig, client.Preconditions{UID: &mig.UID})
+		// NotFound or Conflict: the cache is behind and the record is gone.
+		if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			return ctrl.Result{}, fmt.Errorf("delete migration %q of an earlier drain: %w", mig.Name, err)
+		}
+		if err == nil {
+			r.event(guest, corev1.EventTypeNormal, "DrainMigrationReplaced",
+				fmt.Sprintf("guest is back on %q since migration %q evacuated it; removed that finished migration to evacuate the guest again", drainingNode, mig.Name))
+		}
+	}
+	return ctrl.Result{RequeueAfter: time.Second}, nil
 }
 
 // createDrainMigration creates the guest-owned SwiftMigration that evacuates
@@ -221,6 +259,22 @@ func (r *Reconciler) createDrainMigration(ctx context.Context, guest *swiftv1alp
 	metrics.DrainMigrationsTotal.WithLabelValues(drainPolicyOf(guest), "created").Inc()
 	r.event(guest, corev1.EventTypeNormal, "DrainMigrationCreated",
 		fmt.Sprintf("created migration %q (mode %s) to evacuate %q from %q to %q", migName, mode, guest.Name, drainingNode, target))
+	return nil
+}
+
+// noVMRunning reports that the guest is powered off or its launcher failed.
+func noVMRunning(guest *swiftv1alpha1.SwiftGuest) bool {
+	return guest.Status.Phase == swiftv1alpha1.SwiftGuestPhaseStopped ||
+		guest.Status.Phase == swiftv1alpha1.SwiftGuestPhaseFailed
+}
+
+// clearMarkerNotNeeded ends the drain of a guest with no VM running.
+func (r *Reconciler) clearMarkerNotNeeded(ctx context.Context, guest *swiftv1alpha1.SwiftGuest, drainingNode string) error {
+	if err := r.clearMarker(ctx, guest); err != nil {
+		return err
+	}
+	r.event(guest, corev1.EventTypeNormal, "DrainNotNeeded",
+		fmt.Sprintf("guest is %s (no VM running on %q); nothing to migrate, drain marker cleared", guest.Status.Phase, drainingNode))
 	return nil
 }
 
