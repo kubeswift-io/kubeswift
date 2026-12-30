@@ -46,9 +46,9 @@ For air-gapped or custom registry installs:
 ```bash
 helm install kubeswift oci://ghcr.io/kubeswift-io/charts/kubeswift --version <version> -n kubeswift-system --create-namespace \
   --set controllerManager.image.registry=my-registry.io \
-  --set controllerManager.image.tag=v0.35.2 \
+  --set controllerManager.image.tag=v0.35.3 \
   --set swiftletd.image.registry=my-registry.io \
-  --set swiftletd.image.tag=v0.35.2
+  --set swiftletd.image.tag=v0.35.3
 ```
 
 ### Release workflow
