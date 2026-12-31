@@ -4,22 +4,31 @@ All notable changes to KubeSwift are documented here.
 
 ---
 
-## [Unreleased]
+## [v0.36.0] — 2026-12-31
+
+`swiftctl sandbox exec`, `sandbox attach` and `debug` no longer need pod exec into the
+privileged launcher, so they work in namespaces under the launcher exec gate.
 
 ### Upgrade
 
-- `swiftctl debug`, `sandbox exec` and `sandbox attach` prefer the subresources API and
-  need swiftctl and controller-manager from this release for it. Users who hold
+- No CRD, chart value or image added or changed. No launcher restarts. As after every
+  chart upgrade, guests on an earlier launcher report `LauncherUpToDate=False`.
+- `swiftctl debug`, `sandbox exec` and `sandbox attach` prefer the subresources API, which
+  needs swiftctl and controller-manager v0.36.0 and `webhook.enabled`. Users who hold
   `create pods/exec` keep working as before. Otherwise grant `get swiftguests/debug` and
   `get swiftsandboxes/exec` in `subresources.kubeswift.io`; `kubeswift-vm-editor` has
   both.
+- `launcherSAGate.labelLauncherNamespaces` stays off by default. Before you turn it on,
+  update swiftctl: `sandbox exec`, `sandbox attach` and `debug` of an earlier swiftctl are
+  refused in an enforced namespace.
 
 ### Added
 
 - `swiftctl sandbox exec`, `sandbox attach` and `debug` go through
   `subresources.kubeswift.io`, so they need no pod exec into the privileged launcher and
-  work in a namespace labelled `kubeswift.io/launcher-isolation=enforced`. `swiftctl
-  debug --shell` is a root shell on the node; it stays on pod exec and is refused there.
+  work in a namespace labelled `kubeswift.io/launcher-isolation=enforced` (#1105).
+  `swiftctl debug --shell` is a root shell on the node; it stays on pod exec and is
+  refused there.
 - `swiftctl debug` also finds the QEMU process of a guest that runs on QEMU.
 
 ## [v0.35.3] — 2026-12-30
