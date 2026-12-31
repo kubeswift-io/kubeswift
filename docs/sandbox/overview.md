@@ -1102,6 +1102,10 @@ swiftctl sandbox attach <name> [-- <cmd>]
   allocates an interactive TTY.
 - `attach` is shorthand for `exec -it -- /bin/sh` (pass `-- <cmd>` to run
   something else). Terminal resizes propagate; exit with Ctrl-D or `exit`.
+- `exec` and `attach` need `get swiftsandboxes/exec` in
+  `subresources.kubeswift.io` (`kubeswift-vm-editor` has it), not `pods/exec`
+  into the launcher. On a cluster without that API they use pod exec. See
+  [the transport](../swiftctl.md#console-ssh-and-exec-transport).
 
 ### Reading the console
 

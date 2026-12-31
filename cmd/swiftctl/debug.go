@@ -1,22 +1,23 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/kubeswift-io/kubeswift/internal/cli"
 	"github.com/kubeswift-io/kubeswift/internal/scheme"
+	"github.com/kubeswift-io/kubeswift/internal/subresources"
 
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 )
@@ -30,8 +31,14 @@ var debugCmd = &cobra.Command{
 	Short:        "Troubleshoot guest VM (runtime dir, CH process, serial socket)",
 	SilenceUsage: true,
 	Long: `Run diagnostics on the launcher pod to troubleshoot VM issues.
-Shows runtime directory contents, Cloud Hypervisor process and args, and serial socket status.
-Use --shell to drop into an interactive shell in the launcher container.`,
+Shows runtime directory contents, hypervisor process and args, serial socket status and
+the runtime intent. Goes through the API server (subresources.kubeswift.io, get
+swiftguests/debug); falls back to pod exec into the launcher (create pods/exec) where
+that API cannot be used.
+
+Use --shell to drop into an interactive shell in the launcher container. The launcher is
+privileged, so that shell is root on the node: it always needs create pods/exec, and is
+refused in a namespace labelled kubeswift.io/launcher-isolation=enforced.`,
 	Example: `  swiftctl debug sample
   swiftctl debug sample --shell
   swiftctl -n myns debug my-guest`,
@@ -77,35 +84,6 @@ func runDebug(cmd *cobra.Command, args []string) error {
 	clientset, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		return fmt.Errorf("create clientset: %w", err)
-	}
-
-	execInPod := func(command []string) (string, error) {
-		req := clientset.CoreV1().RESTClient().Post().
-			Resource("pods").
-			Namespace(pod.Namespace).
-			Name(pod.Name).
-			SubResource("exec").
-			VersionedParams(&corev1.PodExecOptions{
-				Container: cli.LauncherContainer,
-				Command:   command,
-				Stdout:    true,
-				Stderr:    true,
-			}, clientgoscheme.ParameterCodec)
-
-		exec, err := remotecommand.NewSPDYExecutor(config, "POST", req.URL())
-		if err != nil {
-			return "", err
-		}
-
-		var buf bytes.Buffer
-		err = exec.StreamWithContext(ctx, remotecommand.StreamOptions{
-			Stdout: &buf,
-			Stderr: &buf,
-		})
-		if err != nil {
-			return buf.String(), err
-		}
-		return buf.String(), nil
 	}
 
 	if debugShell {
@@ -164,60 +142,32 @@ func runDebug(cmd *cobra.Command, args []string) error {
 	fmt.Println("Serial socket:", serialSocket)
 	fmt.Println()
 
-	// 1. Runtime dir contents
-	fmt.Println("--- Runtime directory contents ---")
-	out, err := execInPod([]string{"ls", "-la", runtimeDir})
+	err = apiOrPodExec(subresourcesConfig, "swiftguests/debug",
+		func(cfg *rest.Config) error {
+			conn, err := subresources.Dial(ctx, cfg, ns, guestName, "swiftguests/debug", nil)
+			if err != nil {
+				return err
+			}
+			defer conn.Close()
+			return subresources.Pipe(conn, strings.NewReader(""), os.Stdout)
+		},
+		func() error {
+			req := clientset.CoreV1().RESTClient().Post().
+				Resource("pods").Namespace(pod.Namespace).Name(pod.Name).SubResource("exec").
+				VersionedParams(&corev1.PodExecOptions{
+					Container: cli.LauncherContainer,
+					Command:   subresources.DebugCommand(ns, guestName),
+					Stdout:    true,
+					Stderr:    true,
+				}, clientgoscheme.ParameterCodec)
+			exec, err := remotecommand.NewSPDYExecutor(config, "POST", req.URL())
+			if err != nil {
+				return err
+			}
+			return exec.StreamWithContext(ctx, remotecommand.StreamOptions{Stdout: os.Stdout, Stderr: os.Stderr})
+		})
 	if err != nil {
-		fmt.Printf("  (ls failed: %v)\n", err)
-	} else {
-		scanner := bufio.NewScanner(bytes.NewReader([]byte(out)))
-		for scanner.Scan() {
-			fmt.Println(" ", scanner.Text())
-		}
-	}
-	fmt.Println()
-
-	// 2. Serial socket check
-	fmt.Println("--- Serial socket ---")
-	out, err = execInPod([]string{"sh", "-c", "test -S " + serialSocket + " && echo 'EXISTS' || echo 'NOT FOUND'"})
-	if err != nil {
-		fmt.Printf("  (check failed: %v)\n", err)
-	} else {
-		if bytes.Contains([]byte(out), []byte("EXISTS")) {
-			fmt.Println("  serial.sock: EXISTS")
-		} else {
-			fmt.Println("  serial.sock: NOT FOUND")
-		}
-	}
-	fmt.Println()
-
-	// 3. CH command line (from /proc — no ps/pgrep needed; cmdline is NOT
-	// truncated to 15 chars like /proc/<pid>/comm, so it reliably matches the
-	// 16-char "cloud-hypervisor" name, TFU #8). Anchor on argv[0]'s basename so
-	// the scan does not match unrelated processes whose args merely MENTION
-	// cloud-hypervisor — including this very `sh -c` scan command (which contains
-	// the literal string in its case pattern and would otherwise list itself).
-	fmt.Println("--- Cloud Hypervisor command line (from /proc) ---")
-	out, err = execInPod([]string{"sh", "-c", `for d in /proc/[0-9]*; do pid=${d#/proc/}; [ -r "/proc/$pid/cmdline" ] || continue; argv0=$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null | head -1); [ "${argv0##*/}" = "cloud-hypervisor" ] || continue; echo "PID $pid: $(tr '\0' ' ' < /proc/$pid/cmdline 2>/dev/null)"; done`})
-	if err != nil {
-		fmt.Printf("  (failed: %v)\n", err)
-	} else if len(bytes.TrimSpace([]byte(out))) == 0 {
-		fmt.Println("  No cloud-hypervisor process found (check launcher logs for spawn args)")
-	} else {
-		scanner := bufio.NewScanner(bytes.NewReader([]byte(out)))
-		for scanner.Scan() {
-			fmt.Println(" ", scanner.Text())
-		}
-	}
-	fmt.Println()
-
-	// 5. Runtime intent
-	fmt.Println("--- Runtime intent (guestId) ---")
-	out, err = execInPod([]string{"cat", "/var/lib/kubeswift/intent/runtime-intent.json"})
-	if err != nil {
-		fmt.Printf("  (read failed: %v)\n", err)
-	} else {
-		fmt.Println(" ", out)
+		return fmt.Errorf("debug: %w", err)
 	}
 	fmt.Println()
 

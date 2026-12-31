@@ -1,7 +1,9 @@
 // Package subresources serves the aggregated API subresources.kubeswift.io:
-// a SwiftGuest's serial console and a TCP stream to one of its ports, opened
-// for users the Kubernetes API server has already authorized for
-// `get swiftguests/console` or `get swiftguests/portforward` in this group.
+// a SwiftGuest's serial console, a TCP stream to one of its ports and a
+// diagnostic report on its launcher, and commands in a SwiftSandbox. The
+// Kubernetes API server has already authorized the user for `get` on the
+// subresource (swiftguests/console, swiftguests/portforward,
+// swiftguests/debug, swiftsandboxes/exec) in this group.
 //
 // The launcher pod is privileged, so exec into it is root on its node. Users
 // never exec: this server does, as the controller, and runs only the bridge
@@ -40,6 +42,7 @@ import (
 
 	swiftv1alpha1 "github.com/kubeswift-io/kubeswift/api/swift/v1alpha1"
 	"github.com/kubeswift-io/kubeswift/internal/actions"
+	"github.com/kubeswift-io/kubeswift/internal/cli"
 )
 
 const (
@@ -74,6 +77,25 @@ func ConsoleBridge(namespace, guest string) string {
 // kubeswift-controller-exec-gate.
 func PortBridge(ip netip.Addr, port int) string {
 	return fmt.Sprintf("exec socat - TCP4:%s:%d", ip, port)
+}
+
+// debugScript reports what a launcher holds for the guest whose run directory is
+// named by $1. It only reads. argv[0] is matched by its base name, so the scan
+// does not list itself. It holds no single quote, which would end the string in
+// kubeswift-controller-exec-gate, where it is repeated.
+const debugScript = `d=/var/lib/kubeswift/run/$1; ` +
+	`echo "--- Runtime directory contents ---"; ls -la "$d" 2>&1; echo; ` +
+	`echo "--- Serial socket ---"; if test -S "$d/serial.sock"; then echo "serial.sock: EXISTS"; else echo "serial.sock: NOT FOUND"; fi; echo; ` +
+	`echo "--- Hypervisor command line (from /proc) ---"; n=0; for p in /proc/[0-9]*; do ` +
+	`a=$(tr "\000" "\n" 2>/dev/null < "$p/cmdline" | head -n 1); ` +
+	`case "$(basename -- "$a")" in cloud-hypervisor|qemu-system-*) n=1; echo "PID $(basename "$p"): $(tr "\000" " " 2>/dev/null < "$p/cmdline")";; esac; done; ` +
+	`test $n = 1 || echo "No hypervisor process found (check the launcher logs for its arguments)"; echo; ` +
+	`echo "--- Runtime intent ---"; cat /var/lib/kubeswift/intent/runtime-intent.json 2>&1; echo`
+
+// DebugCommand prints the diagnostic report. Keep in step with
+// kubeswift-controller-exec-gate.
+func DebugCommand(namespace, guest string) []string {
+	return []string{"sh", "-c", debugScript, "debug", cli.GuestID(namespace, guest)}
 }
 
 // Server is the aggregated API server. It runs on every controller-manager
@@ -248,6 +270,8 @@ func (s *Server) handler() http.Handler {
 			APIResources: []metav1.APIResource{
 				{Name: "swiftguests/console", Namespaced: true, Kind: "SwiftGuest", Verbs: metav1.Verbs{"get"}},
 				{Name: "swiftguests/portforward", Namespaced: true, Kind: "SwiftGuest", Verbs: metav1.Verbs{"get"}},
+				{Name: "swiftguests/debug", Namespaced: true, Kind: "SwiftGuest", Verbs: metav1.Verbs{"get"}},
+				{Name: "swiftsandboxes/exec", Namespaced: true, Kind: "SwiftSandbox", Verbs: metav1.Verbs{"get"}},
 			},
 		})
 	})
@@ -265,20 +289,35 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// parseStreamPath splits .../namespaces/<ns>/swiftguests/<name>/<sub>.
-func parseStreamPath(path string) (ns, name, sub string, ok bool) {
+// streams are the subresources this server opens.
+var streams = map[string]bool{
+	"swiftguests/console":     true,
+	"swiftguests/portforward": true,
+	"swiftguests/debug":       true,
+	"swiftsandboxes/exec":     true,
+}
+
+// parseStreamPath splits .../namespaces/<ns>/<resource>/<name>/<sub>. resource
+// is returned with its subresource: "swiftguests/console".
+func parseStreamPath(path string) (ns, name, resource string, ok bool) {
 	rest, found := strings.CutPrefix(path, "/apis/"+Group+"/"+Version+"/namespaces/")
 	if !found {
 		return "", "", "", false
 	}
 	p := strings.Split(rest, "/")
-	if len(p) != 4 || p[1] != "swiftguests" || p[0] == "" || p[2] == "" {
+	if len(p) != 4 || p[0] == "" || p[2] == "" || !streams[p[1]+"/"+p[3]] {
 		return "", "", "", false
 	}
-	if p[3] != "console" && p[3] != "portforward" {
-		return "", "", "", false
+	return p[0], p[2], p[1] + "/" + p[3], true
+}
+
+// writeGetError answers a failed read of the object the stream is for.
+func writeGetError(w http.ResponseWriter, err error) {
+	code := http.StatusInternalServerError
+	if apierrors.IsNotFound(err) {
+		code = http.StatusNotFound
 	}
-	return p[0], p[2], p[3], true
+	writeError(w, code, err.Error())
 }
 
 // writeError answers as the API server does, with a Status. Plain text will
@@ -301,7 +340,7 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized: "+err.Error())
 		return
 	}
-	ns, name, sub, ok := parseStreamPath(r.URL.Path)
+	ns, name, resource, ok := parseStreamPath(r.URL.Path)
 	if !ok {
 		http.NotFound(w, r)
 		return
@@ -310,15 +349,15 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusMethodNotAllowed, "use GET with a websocket upgrade")
 		return
 	}
+	if resource == "swiftsandboxes/exec" {
+		s.serveSandboxExec(w, r, user, ns, name)
+		return
+	}
 	ctx := r.Context()
 
 	guest := &swiftv1alpha1.SwiftGuest{}
 	if err := s.Reader.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, guest); err != nil {
-		code := http.StatusInternalServerError
-		if apierrors.IsNotFound(err) {
-			code = http.StatusNotFound
-		}
-		writeError(w, code, err.Error())
+		writeGetError(w, err)
 		return
 	}
 	pod, err := s.launcherPod(ctx, guest)
@@ -327,11 +366,13 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var command string
-	switch sub {
-	case "console":
-		command = ConsoleBridge(ns, name)
-	case "portforward":
+	var command []string
+	switch resource {
+	case "swiftguests/console":
+		command = []string{"sh", "-c", ConsoleBridge(ns, name)}
+	case "swiftguests/debug":
+		command = DebugCommand(ns, name)
+	case "swiftguests/portforward":
 		port, err := strconv.Atoi(r.URL.Query().Get("port"))
 		if err != nil || port < 1 || port > 65535 {
 			writeError(w, http.StatusBadRequest, "query parameter port must be 1-65535")
@@ -342,29 +383,42 @@ func (s *Server) serveStream(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, err.Error())
 			return
 		}
-		command = PortBridge(ip, port)
+		command = []string{"sh", "-c", PortBridge(ip, port)}
 	}
 
-	up := websocket.Upgrader{
-		Subprotocols: []string{Protocol},
-		// Only the API server reaches this server, with its client
-		// certificate; there is no browser origin to check.
-		CheckOrigin: func(*http.Request) bool { return true },
-	}
-	conn, err := up.Upgrade(w, r, nil)
+	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return // Upgrade wrote the error
 	}
 	defer conn.Close()
-	klog.InfoS("subresources: stream opened", "user", user, "guest", ns+"/"+name, "subresource", sub, "pod", pod.Name)
+	conn.SetReadLimit(maxMessage)
+	klog.InfoS("subresources: stream opened", "user", user, "guest", ns+"/"+name, "subresource", resource, "pod", pod.Name)
 
 	err = s.bridge(ctx, conn, pod, command)
+	if err != nil {
+		klog.InfoS("subresources: stream ended", "guest", ns+"/"+name, "subresource", resource, "err", err.Error())
+	}
+	closeStream(conn, err)
+}
+
+// maxMessage bounds one websocket message from a client. swiftctl sends at most
+// 32 KiB, and an exec request 64 KiB.
+const maxMessage = 1 << 20
+
+var upgrader = websocket.Upgrader{
+	Subprotocols: []string{Protocol},
+	// Only the API server reaches this server, with its client certificate;
+	// there is no browser origin to check.
+	CheckOrigin: func(*http.Request) bool { return true },
+}
+
+// closeStream ends the websocket, with err as the reason if there is one.
+func closeStream(conn *websocket.Conn, err error) {
 	msg := websocket.FormatCloseMessage(websocket.CloseNormalClosure, "")
 	if err != nil {
-		klog.InfoS("subresources: stream ended", "guest", ns+"/"+name, "subresource", sub, "err", err.Error())
 		reason := err.Error()
 		if len(reason) > 120 {
-			reason = reason[:120]
+			reason = strings.ToValidUTF8(reason[:120], "")
 		}
 		msg = websocket.FormatCloseMessage(websocket.CloseInternalServerErr, reason)
 	}
@@ -411,23 +465,9 @@ func GuestIP(guest *swiftv1alpha1.SwiftGuest) (netip.Addr, error) {
 
 // bridge runs command in the launcher as the controller and pipes the
 // websocket to its stdio until either side ends.
-func (s *Server) bridge(ctx context.Context, conn *websocket.Conn, pod *corev1.Pod, command string) error {
+func (s *Server) bridge(ctx context.Context, conn *websocket.Conn, pod *corev1.Pod, command []string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-
-	req := s.Clientset.CoreV1().RESTClient().Post().
-		Resource("pods").Namespace(pod.Namespace).Name(pod.Name).SubResource("exec").
-		VersionedParams(&corev1.PodExecOptions{
-			Container: actions.LauncherContainer,
-			Command:   []string{"sh", "-c", command},
-			Stdin:     true,
-			Stdout:    true,
-			Stderr:    true,
-		}, scheme.ParameterCodec)
-	exec, err := remotecommand.NewSPDYExecutor(s.Config, "POST", req.URL())
-	if err != nil {
-		return err
-	}
 
 	stdinR, stdinW := io.Pipe()
 	go func() {
@@ -454,11 +494,25 @@ func (s *Server) bridge(ctx context.Context, conn *websocket.Conn, pod *corev1.P
 	}()
 
 	var stderr BridgeStderr
-	return stderr.Explain(exec.StreamWithContext(ctx, remotecommand.StreamOptions{
-		Stdin:  stdinR,
-		Stdout: &wsWriter{conn: conn},
-		Stderr: &stderr,
-	}))
+	return stderr.Explain(s.execInLauncher(ctx, pod, command, stdinR, &wsWriter{conn: conn}, &stderr))
+}
+
+// execInLauncher runs command in the launcher container as the controller.
+func (s *Server) execInLauncher(ctx context.Context, pod *corev1.Pod, command []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	req := s.Clientset.CoreV1().RESTClient().Post().
+		Resource("pods").Namespace(pod.Namespace).Name(pod.Name).SubResource("exec").
+		VersionedParams(&corev1.PodExecOptions{
+			Container: actions.LauncherContainer,
+			Command:   command,
+			Stdin:     true,
+			Stdout:    true,
+			Stderr:    true,
+		}, scheme.ParameterCodec)
+	exec, err := remotecommand.NewSPDYExecutor(s.Config, "POST", req.URL())
+	if err != nil {
+		return err
+	}
+	return exec.StreamWithContext(ctx, remotecommand.StreamOptions{Stdin: stdin, Stdout: stdout, Stderr: stderr})
 }
 
 // BridgeStderr keeps the start of a bridge's stderr, where socat says why it

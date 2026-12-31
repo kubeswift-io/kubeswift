@@ -3,7 +3,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -24,13 +23,10 @@ import (
 	"github.com/kubeswift-io/kubeswift/internal/cli"
 	"github.com/kubeswift-io/kubeswift/internal/guestagent"
 	"github.com/kubeswift-io/kubeswift/internal/scheme"
+	"github.com/kubeswift-io/kubeswift/internal/subresources"
 
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 )
-
-// agentVsockPort is the AF_VSOCK port the in-guest agent listens on (matches
-// cmd/kubeswift-guest-agent DefaultPort and swift-vsock-client).
-const agentVsockPort = 1024
 
 // sandboxTargetPod returns the launcher pod that actually runs the sandbox's
 // guest. For a warm-pool checkout the guest runs in the CLAIMED SLOT pod, whose
@@ -88,7 +84,11 @@ var sandboxExecCmd = &cobra.Command{
 	Long: `Runs a command inside a running SwiftSandbox via the in-guest agent over vsock. The
 command runs in the sandbox's OCI root filesystem. stdout and stderr stream back LIVE
 and the command's exit code is propagated. Use -i to forward stdin and -t for an
-interactive TTY (e.g. -it -- /bin/sh); "sandbox attach" is shorthand for exec -it.`,
+interactive TTY (e.g. -it -- /bin/sh); "sandbox attach" is shorthand for exec -it.
+
+Goes through the API server (subresources.kubeswift.io, get swiftsandboxes/exec);
+falls back to pod exec into the launcher (create pods/exec) where that API cannot
+be used.`,
 	Example: `  swiftctl sandbox exec my-job -- ls -la /
   swiftctl sandbox exec -i my-job -- sh   < script.sh
   swiftctl sandbox exec -it my-job -- /bin/sh`,
@@ -147,51 +147,41 @@ func runSandboxAttach(cmd *cobra.Command, args []string) error {
 	return execOrAttach(getNamespace(), name, command, nil, "", true, true)
 }
 
-// execOrAttach builds the streaming exec request and dispatches to the TTY-attach or
+// execOrAttach runs a command in the sandbox and dispatches to the TTY-attach or
 // plain-stream client. A non-zero workload exit propagates via os.Exit.
 func execOrAttach(ns, name string, command, env []string, workdir string, stdin, tty bool) error {
 	config, err := kubeConfig.ToRESTConfig()
 	if err != nil {
 		return fmt.Errorf("kubeconfig: %w", err)
 	}
-	clientset, err := kubernetes.NewForConfig(config)
-	if err != nil {
-		return fmt.Errorf("create clientset: %w", err)
+	req := &subresources.ExecRequest{Argv: command, Env: env, Cwd: workdir, Stdin: stdin, TTY: tty}
+	if tty {
+		if cols, rows, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
+			req.Rows, req.Cols = uint16(rows), uint16(cols)
+		}
 	}
 
-	// A warm-pool checkout runs in the claimed slot pod, not a pod named after the
-	// sandbox — target the pod (and its run dir) that actually holds the guest.
-	target, err := sandboxTargetPod(ns, name)
+	var stream io.ReadWriteCloser
+	err = apiOrPodExec(subresourcesConfig, "swiftsandboxes/exec",
+		func(cfg *rest.Config) (err error) {
+			stream, err = subresources.DialSandboxExec(context.Background(), cfg, ns, name, req)
+			return err
+		},
+		func() (err error) {
+			stream, err = podExecSandbox(config, ns, name, req)
+			return err
+		})
 	if err != nil {
 		return err
 	}
 
-	vsockSock := "/var/lib/kubeswift/run/" + cli.GuestID(ns, target) + "/vsock.sock"
-	reqObj := map[string]interface{}{"v": 1, "op": "exec", "argv": command, "stream": true}
-	if len(env) > 0 {
-		reqObj["env"] = env
-	}
-	if workdir != "" {
-		reqObj["cwd"] = workdir
-	}
-	if stdin {
-		reqObj["stdin"] = true
-	}
-	if tty {
-		reqObj["tty"] = true
-		if cols, rows, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
-			reqObj["rows"] = rows
-			reqObj["cols"] = cols
-		}
-	}
-	req, _ := json.Marshal(reqObj)
-
 	var code int
 	if tty {
-		code, err = agentAttachTTY(config, clientset, ns, target, vsockSock, req)
+		code, err = agentAttachTTY(stream)
 	} else {
-		code, err = agentExecStream(config, clientset, ns, target, vsockSock, req, stdin)
+		code, err = agentExecStream(stream, stdin)
 	}
+	stream.Close()
 	if err != nil {
 		return err
 	}
@@ -201,24 +191,48 @@ func execOrAttach(ns, name string, command, env []string, workdir string, stdin,
 	return nil
 }
 
-// dialAgent execs socat in the launcher pod (a raw pipe to CH's vsock unix socket) and
-// performs CH's hybrid-vsock CONNECT handshake to the in-guest agent on agentVsockPort.
-// It returns a reader over the agent stream, a writer to it, and the executor's done
-// channel; the request must be written AFTER the returned handshake succeeds.
-func dialAgent(config *rest.Config, clientset *kubernetes.Clientset, ns, pod, vsockSock string) (*bufio.Reader, *io.PipeWriter, chan error, error) {
-	waitAndSocat := fmt.Sprintf("for i in $(seq 1 10); do test -S %q && break; sleep 1; done; exec socat -t10 - UNIX-CONNECT:%s", vsockSock, vsockSock)
+// podExecStream is a guest agent stream carried by a pod exec.
+type podExecStream struct {
+	*bufio.Reader
+	*io.PipeWriter
+	done chan error
+}
+
+func (p *podExecStream) Close() error {
+	err := p.PipeWriter.Close()
+	<-p.done
+	return err
+}
+
+// podExecSandbox execs socat in the launcher pod (a raw pipe to CH's vsock unix
+// socket), connects to the in-guest agent and sends it the request.
+func podExecSandbox(config *rest.Config, ns, name string, er *subresources.ExecRequest) (io.ReadWriteCloser, error) {
+	line, err := er.AgentRequest()
+	if err != nil {
+		return nil, err
+	}
+	clientset, err := kubernetes.NewForConfig(config)
+	if err != nil {
+		return nil, fmt.Errorf("create clientset: %w", err)
+	}
+	// A warm-pool checkout runs in the claimed slot pod, not a pod named after the
+	// sandbox — target the pod (and its run dir) that actually holds the guest.
+	target, err := sandboxTargetPod(ns, name)
+	if err != nil {
+		return nil, err
+	}
 	execReq := clientset.CoreV1().RESTClient().Post().
-		Resource("pods").Namespace(ns).Name(pod).SubResource("exec").
+		Resource("pods").Namespace(ns).Name(target).SubResource("exec").
 		VersionedParams(&corev1.PodExecOptions{
 			Container: cli.LauncherContainer,
-			Command:   []string{"sh", "-c", waitAndSocat},
+			Command:   []string{"sh", "-c", subresources.AgentBridge(ns, target)},
 			Stdin:     true,
 			Stdout:    true,
 			Stderr:    true,
 		}, clientgoscheme.ParameterCodec)
 	executor, err := remotecommand.NewSPDYExecutor(config, "POST", execReq.URL())
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("exec setup: %w", err)
+		return nil, fmt.Errorf("exec setup: %w", err)
 	}
 
 	inR, inW := io.Pipe()
@@ -240,40 +254,28 @@ func dialAgent(config *rest.Config, clientset *kubernetes.Clientset, ns, pod, vs
 		done <- err
 	}()
 
-	br := bufio.NewReader(outR)
-	if _, err := io.WriteString(inW, fmt.Sprintf("CONNECT %d\n", agentVsockPort)); err != nil {
-		return nil, nil, nil, fmt.Errorf("vsock connect: %w", err)
+	stream := &podExecStream{Reader: bufio.NewReader(outR), PipeWriter: inW, done: done}
+	if err := subresources.AgentHandshake(stream.Reader, inW); err != nil {
+		inW.Close()
+		return nil, fmt.Errorf("vsock handshake (is the sandbox running with an agent?): %w", err)
 	}
-	okLine, err := br.ReadString('\n')
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("vsock handshake (is the sandbox running with an agent?): %w", err)
+	if _, err := inW.Write(line); err != nil {
+		inW.Close()
+		return nil, fmt.Errorf("send request: %w", err)
 	}
-	if !strings.HasPrefix(okLine, "OK ") {
-		return nil, nil, nil, fmt.Errorf("vsock handshake failed: %q", strings.TrimSpace(okLine))
-	}
-	return br, inW, done, nil
+	return stream, nil
 }
 
-// agentExecStream sends a streaming exec request and copies the agent's framed
-// stdout/stderr to os.Stdout/os.Stderr LIVE, returning the workload's exit code when
+// agentExecStream copies the agent's framed stdout/stderr to os.Stdout/os.Stderr LIVE, returning the workload's exit code when
 // the terminal Exit frame arrives (see internal/guestagent). When stdin is set it also
 // forwards os.Stdin as FrameStdin frames (line-buffered; the raw-TTY path is
 // agentAttachTTY).
-func agentExecStream(config *rest.Config, clientset *kubernetes.Clientset, ns, pod, vsockSock string, req []byte, stdin bool) (int, error) {
-	br, inW, done, err := dialAgent(config, clientset, ns, pod, vsockSock)
-	if err != nil {
-		return 1, err
-	}
-	defer func() { inW.Close(); <-done }()
-
-	if _, err := inW.Write(append(req, '\n')); err != nil {
-		return 1, fmt.Errorf("send request: %w", err)
-	}
+func agentExecStream(stream io.ReadWriter, stdin bool) (int, error) {
 	if stdin {
-		go forwardStdin(guestagent.NewFrameWriter(inW))
+		go forwardStdin(guestagent.NewFrameWriter(stream))
 	}
 	for {
-		typ, payload, err := guestagent.ReadFrame(br)
+		typ, payload, err := guestagent.ReadFrame(stream)
 		if err != nil {
 			if err == io.EOF {
 				return 0, nil // stream ended without an explicit Exit frame
@@ -294,17 +296,8 @@ func agentExecStream(config *rest.Config, clientset *kubernetes.Clientset, ns, p
 // agentAttachTTY runs an interactive exec: it puts the local terminal in raw mode,
 // forwards os.Stdin as FrameStdin and terminal-resize (SIGWINCH) as FrameResize, and
 // copies the guest PTY's output frames to the terminal until the Exit frame.
-func agentAttachTTY(config *rest.Config, clientset *kubernetes.Clientset, ns, pod, vsockSock string, req []byte) (int, error) {
-	br, inW, done, err := dialAgent(config, clientset, ns, pod, vsockSock)
-	if err != nil {
-		return 1, err
-	}
-	defer func() { inW.Close(); <-done }()
-
-	if _, err := inW.Write(append(req, '\n')); err != nil {
-		return 1, fmt.Errorf("send request: %w", err)
-	}
-	fw := guestagent.NewFrameWriter(inW)
+func agentAttachTTY(stream io.ReadWriter) (int, error) {
+	fw := guestagent.NewFrameWriter(stream)
 
 	// raw mode so keystrokes (incl. Ctrl-C / Ctrl-D) reach the guest shell verbatim.
 	var restore func()
@@ -329,7 +322,7 @@ func agentAttachTTY(config *rest.Config, clientset *kubernetes.Clientset, ns, po
 	}()
 
 	for {
-		typ, payload, err := guestagent.ReadFrame(br)
+		typ, payload, err := guestagent.ReadFrame(stream)
 		if err != nil {
 			if err == io.EOF {
 				return 0, nil

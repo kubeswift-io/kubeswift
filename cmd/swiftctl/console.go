@@ -102,7 +102,7 @@ func runConsole(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("stdin is not a terminal; run swiftctl console from an interactive terminal (e.g. not piped)")
 	}
 
-	if cfg, err := subresourcesConfig(); err != nil {
+	if cfg, err := subresourcesConfig("swiftguests/console"); err != nil {
 		return err
 	} else if cfg != nil {
 		return consoleViaAPI(ctx, cfg, ns, guestName)
@@ -185,7 +185,7 @@ func runConsole(cmd *cobra.Command, args []string) error {
 
 // consoleViaAPI attaches through subresources.kubeswift.io.
 func consoleViaAPI(ctx context.Context, cfg *rest.Config, ns, guest string) error {
-	conn, err := subresources.Dial(ctx, cfg, ns, guest, "console", nil)
+	conn, err := subresources.Dial(ctx, cfg, ns, guest, "swiftguests/console", nil)
 	if err != nil {
 		return err
 	}

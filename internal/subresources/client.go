@@ -2,6 +2,7 @@ package subresources
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -19,33 +20,40 @@ import (
 	"k8s.io/streaming/pkg/httpstream"
 )
 
-// Available reports whether the cluster serves the subresources API (it is
-// installed with the chart's webhook, which brings its certificate).
-func Available(cfg *rest.Config) (bool, error) {
+// Serves reports whether the cluster serves a subresource, such as
+// "swiftguests/console". The API is installed with the chart's webhook, which
+// brings its certificate, and an earlier KubeSwift serves fewer subresources.
+func Serves(cfg *rest.Config, resource string) (bool, error) {
 	dc, err := discovery.NewDiscoveryClientForConfig(cfg)
 	if err != nil {
 		return false, err
 	}
-	_, err = dc.ServerResourcesForGroupVersion(Group + "/" + Version)
-	if err == nil {
-		return true, nil
-	}
+	list, err := dc.ServerResourcesForGroupVersion(Group + "/" + Version)
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	}
-	return false, err
+	if err != nil {
+		return false, err
+	}
+	for _, r := range list.APIResources {
+		if r.Name == resource {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
-// Dial opens a guest's console ("console") or one of its TCP ports
-// ("portforward", query port=N) through the API server, as the kubeconfig's
-// user.
-func Dial(ctx context.Context, cfg *rest.Config, namespace, guest, sub string, query url.Values) (*websocket.Conn, error) {
+// Dial opens a subresource, such as "swiftguests/console" or
+// "swiftguests/portforward" (query port=N), through the API server, as the
+// kubeconfig's user.
+func Dial(ctx context.Context, cfg *rest.Config, namespace, name, resource string, query url.Values) (*websocket.Conn, error) {
 	u, err := url.Parse(cfg.Host)
 	if err != nil {
 		return nil, fmt.Errorf("api server URL: %w", err)
 	}
-	u.Path = fmt.Sprintf("%s/apis/%s/%s/namespaces/%s/swiftguests/%s/%s",
-		u.Path, Group, Version, url.PathEscape(namespace), url.PathEscape(guest), sub)
+	kind, sub, _ := strings.Cut(resource, "/")
+	u.Path = fmt.Sprintf("%s/apis/%s/%s/namespaces/%s/%s/%s/%s",
+		u.Path, Group, Version, url.PathEscape(namespace), kind, url.PathEscape(name), sub)
 	u.RawQuery = query.Encode()
 	// https stays https: the websocket round tripper upgrades it.
 	rt, holder, err := wstransport.RoundTripperFor(cfg)
@@ -58,33 +66,123 @@ func Dial(ctx context.Context, cfg *rest.Config, namespace, guest, sub string, q
 	}
 	conn, err := wstransport.Negotiate(rt, holder, req, Protocol)
 	if err != nil {
-		return nil, dialError(namespace, guest, sub, err)
+		return nil, dialError(namespace, name, resource, err)
 	}
 	return conn, nil
 }
 
+// DialSandboxExec runs a command in a sandbox. The returned stream carries
+// guestagent frames in both directions.
+func DialSandboxExec(ctx context.Context, cfg *rest.Config, namespace, sandbox string, req *ExecRequest) (io.ReadWriteCloser, error) {
+	if _, err := req.AgentRequest(); err != nil {
+		return nil, err // refused here rather than after the connection
+	}
+	b, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := Dial(ctx, cfg, namespace, sandbox, "swiftsandboxes/exec", nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := conn.WriteMessage(websocket.BinaryMessage, b); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("send the exec request: %w", err)
+	}
+	return &messageStream{conn: conn}, nil
+}
+
+// messageStream reads and writes a websocket's messages as one byte stream.
+// One reader and one writer at a time.
+type messageStream struct {
+	conn *websocket.Conn
+	rest []byte
+}
+
+func (m *messageStream) Read(p []byte) (int, error) {
+	for len(m.rest) == 0 {
+		_, data, err := m.conn.ReadMessage()
+		if err != nil {
+			return 0, streamEnd(err)
+		}
+		m.rest = data
+	}
+	n := copy(p, m.rest)
+	m.rest = m.rest[n:]
+	return n, nil
+}
+
+func (m *messageStream) Write(p []byte) (int, error) {
+	if err := m.conn.WriteMessage(websocket.BinaryMessage, p); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
+func (m *messageStream) Close() error { return m.conn.Close() }
+
+// streamEnd is io.EOF when the server closed the stream normally, else its
+// reason or the read error.
+func streamEnd(err error) error {
+	var ce *websocket.CloseError
+	if !errors.As(err, &ce) {
+		return err
+	}
+	if ce.Code == websocket.CloseNormalClosure {
+		return io.EOF
+	}
+	return &RemoteError{Reason: ce.Text}
+}
+
+// Refused is a stream the server did not open. Code is its HTTP answer.
+type Refused struct {
+	Code int
+	msg  string
+	err  error
+}
+
+func (e *Refused) Error() string { return e.msg }
+func (e *Refused) Unwrap() error { return e.err }
+
+// Unusable reports whether err means the API itself cannot be used by this
+// user or right now (not authorized, or its server is down), as opposed to an
+// answer about the guest or sandbox. A caller with another way in may try it.
+func Unusable(err error) bool {
+	var e *Refused
+	return errors.As(err, &e) && (e.Code == http.StatusForbidden || e.Code == http.StatusServiceUnavailable)
+}
+
 // dialError names what stopped a stream from opening. Only the API server's
 // and this server's own answers are reworded; anything else keeps its text.
-func dialError(namespace, guest, sub string, err error) error {
+func dialError(namespace, name, resource string, err error) error {
 	code, msg := upgradeAnswer(err)
+	kind, sub, _ := strings.Cut(resource, "/")
+	object := "SwiftGuest " + namespace + "/" + name
+	if kind == "swiftsandboxes" {
+		object = "SwiftSandbox " + namespace + "/" + name
+	}
+	refused := func(format string, args ...any) error {
+		return &Refused{Code: code, msg: fmt.Sprintf(format, args...), err: err}
+	}
 	switch {
 	case code == http.StatusNotFound && strings.Contains(msg, "not found"):
-		return fmt.Errorf("SwiftGuest %s/%s not found", namespace, guest)
+		return refused("%s not found", object)
 	case code == http.StatusForbidden:
-		what := "open a port forward to"
-		if sub == "console" {
-			what = "open the console of"
-		}
-		return fmt.Errorf("not authorized to %s SwiftGuest %s/%s (needs get on swiftguests/%s in %s): %s",
-			what, namespace, guest, sub, Group, msg)
+		what := map[string]string{
+			"swiftguests/console":     "open the console of",
+			"swiftguests/portforward": "open a port forward to",
+			"swiftguests/debug":       "debug",
+			"swiftsandboxes/exec":     "run commands in",
+		}[resource]
+		return refused("not authorized to %s %s (needs get on %s in %s): %s", what, object, resource, Group, msg)
 	case code == http.StatusConflict && msg != "":
 		// The guest is not in a state to connect to; msg names it.
-		return errors.New(msg)
+		return refused("%s", msg)
 	}
 	if code == 0 && msg == noReason {
-		return fmt.Errorf("open %s of SwiftGuest %s/%s: the server refused (is the guest running?)", sub, namespace, guest)
+		return refused("open %s of %s: the server refused (is it running?)", sub, object)
 	}
-	return fmt.Errorf("open %s of SwiftGuest %s/%s: %w", sub, namespace, guest, err)
+	return refused("open %s of %s: %v", sub, object, err)
 }
 
 // noReason stands for an answer that client-go made an empty Status of: text
@@ -137,14 +235,8 @@ func Pipe(conn *websocket.Conn, in io.Reader, out io.Writer) error {
 		for {
 			mt, data, err := conn.ReadMessage()
 			if err != nil {
-				var ce *websocket.CloseError
-				if errors.As(err, &ce) {
-					if ce.Code == websocket.CloseNormalClosure {
-						finish(nil)
-					} else {
-						finish(&RemoteError{Reason: ce.Text})
-					}
-					return
+				if err = streamEnd(err); err == io.EOF {
+					err = nil
 				}
 				finish(err)
 				return

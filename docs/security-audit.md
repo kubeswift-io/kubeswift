@@ -622,15 +622,20 @@ Practically:
   the ones that already run launchers; a namespace already labelled, with
   any value, is left alone (`disabled` opts out). That grants it
   `namespaces: patch`, which `kubeswift-controller-namespace-gate` holds to
-  adding this one label. `swiftctl sandbox exec`/`attach` and `swiftctl
-  debug` still use pod exec, so they stop working in an enforced namespace.
-- **Console and SSH without pod exec.** `swiftctl console`, `ssh`,
-  `port-forward` and `proxy` go through the aggregated API
-  `subresources.kubeswift.io` (`get swiftguests/console`,
-  `get swiftguests/portforward`), authorized on the SwiftGuest by the API
-  server. controller-manager runs the bridge in the launcher as itself, and
-  `kubeswift-controller-exec-gate` holds its exec to the serial-socket bridge
-  and to `socat - TCP4:<IPv4>:<port>`. The server refuses requests that do not
+  adding this one label. `swiftctl debug --shell`, a root shell in the
+  launcher, is pod exec and is refused in an enforced namespace.
+- **Console, SSH, sandbox exec and debug without pod exec.** `swiftctl
+  console`, `ssh`, `port-forward`, `proxy`, `debug`, `sandbox exec` and
+  `sandbox attach` go through the aggregated API `subresources.kubeswift.io`
+  (`get` on `swiftguests/console`, `swiftguests/portforward`,
+  `swiftguests/debug`, `swiftsandboxes/exec`), authorized on the SwiftGuest or
+  SwiftSandbox by the API server. controller-manager runs the command in the
+  launcher as itself, and `kubeswift-controller-exec-gate` holds its exec to
+  the serial-socket bridge, `socat - TCP4:<IPv4>:<port>`, the guest agent
+  bridge and one fixed, read-only debug script. For a sandbox it speaks the
+  guest agent's handshake itself and builds the request from the command, its
+  environment, directory and terminal, so the user reaches no other agent
+  operation. The server refuses requests that do not
   carry the API server's front-proxy client certificate. Needs
   `webhook.enabled` (its certificate); without it swiftctl falls back to pod
   exec.

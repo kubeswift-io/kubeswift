@@ -64,9 +64,9 @@ rules:
     resources: ["swiftguests/console", "swiftguests/portforward"]
     verbs: ["create"]
   # The aggregated API (subresources.enabled): swiftctl console,
-  # port-forward and ssh.
+  # port-forward, ssh, debug, and sandbox exec and attach.
   - apiGroups: ["subresources.kubeswift.io"]
-    resources: ["swiftguests/console", "swiftguests/portforward"]
+    resources: ["swiftguests/console", "swiftguests/portforward", "swiftguests/debug", "swiftsandboxes/exec"]
     verbs: ["get"]
   - apiGroups: ["sandbox.kubeswift.io"]
     resources: ["swiftsandboxes/exec"]

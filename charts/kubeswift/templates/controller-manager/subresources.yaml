@@ -2,9 +2,11 @@
 {{- $podMode := .Values.sandboxMaterialize.podMode }}
 # Aggregated API subresources.kubeswift.io, served by controller-manager
 # (--subresources-bind-address) with the webhook's certificate. The API server
-# authorizes each request (get swiftguests/console | swiftguests/portforward in
-# this group) and proxies it; controller-manager then execs the console or
-# port bridge in the guest's launcher as itself. Users need no pod exec.
+# authorizes each request (get swiftguests/console | swiftguests/portforward |
+# swiftguests/debug | swiftsandboxes/exec in this group) and proxies it;
+# controller-manager then execs one fixed command in the launcher as itself: the
+# console, port or guest agent bridge, or the debug report. Users need no pod
+# exec.
 apiVersion: apiregistration.k8s.io/v1
 kind: APIService
 metadata:
@@ -43,8 +45,7 @@ subjects:
     namespace: {{ .Values.namespace }}
 ---
 # Exec into launchers, cluster-wide. kubeswift-controller-exec-gate below
-# holds this credential's exec to the console and port bridges in a launcher
-# container.
+# holds this credential's exec to those commands in a launcher container.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -75,8 +76,9 @@ subjects:
 {{- if .Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy" }}
 ---
 # The launcher is privileged, so exec in it is root on its node: hold the
-# controller-manager's exec to exactly the two bridges
-# (internal/subresources ConsoleBridge, PortBridge), in a launcher container.
+# controller-manager's exec to exactly the commands of internal/subresources
+# (ConsoleBridge, PortBridge, AgentBridge, DebugCommand), in a launcher
+# container.
 # The pod-mode namespace has its own gate (kubeswift-pod-mode-exec-gate).
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -105,13 +107,18 @@ spec:
     - expression: >-
         request.subResource == 'exec' &&
         has(object.container) && object.container == 'launcher' &&
-        has(object.command) && size(object.command) == 3 &&
+        has(object.command) && size(object.command) >= 3 &&
         object.command[0] == 'sh' && object.command[1] == '-c' && (
+        (size(object.command) == 5 && object.command[3] == 'debug' &&
+        object.command[4].matches(r'^[a-z0-9][a-z0-9.-]*$') &&
+        object.command[2] == r'd=/var/lib/kubeswift/run/$1; echo "--- Runtime directory contents ---"; ls -la "$d" 2>&1; echo; echo "--- Serial socket ---"; if test -S "$d/serial.sock"; then echo "serial.sock: EXISTS"; else echo "serial.sock: NOT FOUND"; fi; echo; echo "--- Hypervisor command line (from /proc) ---"; n=0; for p in /proc/[0-9]*; do a=$(tr "\000" "\n" 2>/dev/null < "$p/cmdline" | head -n 1); case "$(basename -- "$a")" in cloud-hypervisor|qemu-system-*) n=1; echo "PID $(basename "$p"): $(tr "\000" " " 2>/dev/null < "$p/cmdline")";; esac; done; test $n = 1 || echo "No hypervisor process found (check the launcher logs for its arguments)"; echo; echo "--- Runtime intent ---"; cat /var/lib/kubeswift/intent/runtime-intent.json 2>&1; echo') ||
+        (size(object.command) == 3 && (
         object.command[2].matches(r'^for i in \$\(seq 1 15\); do test -S /var/lib/kubeswift/run/[a-z0-9][a-z0-9.-]*/serial\.sock && break; sleep 1; done; test -S /var/lib/kubeswift/run/[a-z0-9][a-z0-9.-]*/serial\.sock \|\| \{ echo serial socket not found; exit 1; \}; exec socat - UNIX-CONNECT:/var/lib/kubeswift/run/[a-z0-9][a-z0-9.-]*/serial\.sock$') ||
-        object.command[2].matches(r'^exec socat - TCP4:[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]{1,5}$'))
+        object.command[2].matches(r'^exec socat - TCP4:[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]{1,5}$') ||
+        object.command[2].matches(r'^for i in \$\(seq 1 10\); do test -S /var/lib/kubeswift/run/[a-z0-9][a-z0-9.-]*/vsock\.sock && break; sleep 1; done; exec socat -t10 - UNIX-CONNECT:/var/lib/kubeswift/run/[a-z0-9][a-z0-9.-]*/vsock\.sock$'))))
       message: >-
-        the kubeswift controller-manager may exec only the console and port
-        bridges, in a launcher container
+        the kubeswift controller-manager may exec only the console, port and
+        guest agent bridges and the debug report, in a launcher container
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

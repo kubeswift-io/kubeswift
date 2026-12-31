@@ -4,6 +4,24 @@ All notable changes to KubeSwift are documented here.
 
 ---
 
+## [Unreleased]
+
+### Upgrade
+
+- `swiftctl debug`, `sandbox exec` and `sandbox attach` prefer the subresources API and
+  need swiftctl and controller-manager from this release for it. Users who hold
+  `create pods/exec` keep working as before. Otherwise grant `get swiftguests/debug` and
+  `get swiftsandboxes/exec` in `subresources.kubeswift.io`; `kubeswift-vm-editor` has
+  both.
+
+### Added
+
+- `swiftctl sandbox exec`, `sandbox attach` and `debug` go through
+  `subresources.kubeswift.io`, so they need no pod exec into the privileged launcher and
+  work in a namespace labelled `kubeswift.io/launcher-isolation=enforced`. `swiftctl
+  debug --shell` is a root shell on the node; it stays on pod exec and is refused there.
+- `swiftctl debug` also finds the QEMU process of a guest that runs on QEMU.
+
 ## [v0.35.3] — 2026-12-30
 
 Under migration mTLS, a pod that received a guest no longer keeps a node's migration key,
