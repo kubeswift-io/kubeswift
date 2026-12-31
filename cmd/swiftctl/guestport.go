@@ -28,10 +28,11 @@ import (
 	"github.com/kubeswift-io/kubeswift/internal/subresources"
 )
 
-// The subresources API (subresources.kubeswift.io) opens a guest's console
-// and ports through the API server, authorized on the SwiftGuest; no pod exec
-// into the privileged launcher. Where the cluster does not serve it, console
-// and the port commands fall back to pod exec.
+// The subresources API (subresources.kubeswift.io) opens a guest's console and
+// ports, its debug report, and commands in a sandbox through the API server,
+// authorized on the SwiftGuest or SwiftSandbox; no pod exec into the
+// privileged launcher. Where the cluster does not serve it, swiftctl falls back
+// to pod exec.
 
 var portForwardAddress string
 
@@ -80,13 +81,13 @@ func parsePort(s string) (int, error) {
 }
 
 // subresourcesConfig returns the REST config when the cluster serves the
-// subresources API, or nil when it does not.
-func subresourcesConfig() (*rest.Config, error) {
+// subresource, or nil when it does not.
+func subresourcesConfig(resource string) (*rest.Config, error) {
 	cfg, err := kubeConfig.ToRESTConfig()
 	if err != nil {
 		return nil, fmt.Errorf("kubeconfig: %w", err)
 	}
-	ok, err := subresources.Available(cfg)
+	ok, err := subresources.Serves(cfg, resource)
 	if err != nil {
 		return nil, fmt.Errorf("discover %s: %w", subresources.Group, err)
 	}
@@ -94,6 +95,25 @@ func subresourcesConfig() (*rest.Config, error) {
 		return nil, nil
 	}
 	return cfg, nil
+}
+
+// apiOrPodExec opens resource with viaAPI, and with podExec where the cluster
+// does not serve it or the user cannot use it: sandbox exec and debug used pod
+// exec only before v0.36, so a user who holds pods/exec and not the
+// subresource, or whose controller-manager is down, keeps them. An answer
+// about the guest or sandbox itself is final.
+func apiOrPodExec(config func(string) (*rest.Config, error), resource string, viaAPI func(*rest.Config) error, podExec func() error) error {
+	cfg, apiErr := config(resource)
+	if apiErr == nil && cfg != nil {
+		if apiErr = viaAPI(cfg); apiErr == nil || !subresources.Unusable(apiErr) {
+			return apiErr
+		}
+	}
+	err := podExec()
+	if err != nil && apiErr != nil {
+		return fmt.Errorf("%w; pod exec into the launcher failed too: %v", apiErr, err)
+	}
+	return err
 }
 
 // viaPodExec is --pod-exec: carry the connection over pod exec even when the
@@ -113,13 +133,13 @@ type portStream func(ctx context.Context, in io.Reader, out io.Writer) error
 // when the cluster serves it, else pod exec.
 func guestPort(ctx context.Context, ns, guest string, port int) (portStream, error) {
 	if !viaPodExec {
-		cfg, err := subresourcesConfig()
+		cfg, err := subresourcesConfig("swiftguests/portforward")
 		if err != nil {
 			return nil, err
 		}
 		if cfg != nil {
 			return func(ctx context.Context, in io.Reader, out io.Writer) error {
-				conn, err := subresources.Dial(ctx, cfg, ns, guest, "portforward", url.Values{"port": {strconv.Itoa(port)}})
+				conn, err := subresources.Dial(ctx, cfg, ns, guest, "swiftguests/portforward", url.Values{"port": {strconv.Itoa(port)}})
 				if err != nil {
 					return err
 				}

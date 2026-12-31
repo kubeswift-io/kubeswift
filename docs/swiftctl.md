@@ -41,7 +41,7 @@ swiftctl console [guest-name]
 ```
 
 **How it works:** Opens the guest's serial console through the API server
-(`subresources.kubeswift.io`, see [Console and SSH transport](#console-and-ssh-transport))
+(`subresources.kubeswift.io`, see [Console, SSH and exec transport](#console-ssh-and-exec-transport))
 and puts the local terminal in raw mode so keystrokes reach the guest
 immediately. On a cluster that does not serve that API, it execs into the
 launcher pod instead.
@@ -77,7 +77,7 @@ swiftctl ssh [guest-name] [-- command...]
 
 **How it works:** Runs your local `ssh` with `swiftctl proxy <guest> <port>` as
 its `ProxyCommand`, so the connection goes through the API server (see
-[Console and SSH transport](#console-and-ssh-transport)). Keys, agent, FIDO keys
+[Console, SSH and exec transport](#console-ssh-and-exec-transport)). Keys, agent, FIDO keys
 and `ssh_config` stay on your machine. `ssh` checks the guest's host key against
 your `known_hosts`, where it is recorded as `<guest>.<namespace>.swiftguest`
 (`[<guest>.<namespace>.swiftguest]:<port>` for a port other than 22).
@@ -317,13 +317,18 @@ Run diagnostics on the launcher pod.
 swiftctl debug [guest-name]
 ```
 
+Goes through the API server (see [Console, SSH and exec transport](#console-ssh-and-exec-transport)),
+and falls back to pod exec into the launcher where that API cannot be used. Needs
+`get swiftguests/debug` in `subresources.kubeswift.io` (or `create pods/exec` on the
+fallback path).
+
 **Without `--shell`:** Prints:
 - Runtime directory contents (`ls -la /var/lib/kubeswift/run/<guestId>/`)
 - Serial socket status (exists or not found)
 - Cloud Hypervisor or QEMU process command line (from `/proc/<pid>/cmdline`)
 - Runtime intent JSON (`/var/lib/kubeswift/intent/runtime-intent.json`)
 
-**With `--shell`:** Drops into an interactive shell in the **launcher container**. This is the Debian-based container running swiftletd and the hypervisor — not the VM itself. Use `swiftctl console` to connect to the VM.
+**With `--shell`:** Drops into an interactive shell in the **launcher container**. This is the Debian-based container running swiftletd and the hypervisor — not the VM itself. Use `swiftctl console` to connect to the VM. The launcher is privileged, so this shell is root on the node: it always needs `create pods/exec`, and is refused in a namespace labelled `kubeswift.io/launcher-isolation=enforced`.
 
 **Flags:**
 
@@ -360,27 +365,32 @@ swiftctl volume import ubuntu-disk --size 10Gi --storage-class fast \
 
 ---
 
-## Console and SSH transport
+## Console, SSH and exec transport
 
 With the chart's `webhook.enabled` and `subresources.enabled` (the default once
 the webhook is on), controller-manager serves the aggregated API
-`subresources.kubeswift.io/v1alpha1` with two subresources of a SwiftGuest:
+`subresources.kubeswift.io/v1alpha1`:
 
 | Subresource | RBAC (group `subresources.kubeswift.io`) | Used by |
 |---|---|---|
 | `swiftguests/console` | `get swiftguests/console` | `swiftctl console` |
 | `swiftguests/portforward` (`?port=N`) | `get swiftguests/portforward` | `swiftctl ssh`, `port-forward`, `proxy` |
+| `swiftguests/debug` | `get swiftguests/debug` | `swiftctl debug` (not `--shell`) |
+| `swiftsandboxes/exec` | `get swiftsandboxes/exec` | `swiftctl sandbox exec`, `sandbox attach` |
 
 The API server authorizes the request and proxies it; controller-manager then
 connects to the guest's serial socket, or to `<primaryIP>:<port>` from the
-launcher, which sits on the guest's bridge. Users need no `pods/exec` into the
+launcher, which sits on the guest's bridge, to a sandbox's guest agent, or
+prints the debug report. Users need no `pods/exec` into the
 launcher, which runs privileged (exec there is root on the node).
-`kubeswift-vm-editor` grants both subresources. The guest needs no open port,
+`kubeswift-vm-editor` grants all four. The guest needs no open port,
 Service or load balancer.
 
 On a cluster without the API, all of these exec into the launcher pod instead
 (`create pods/exec`). The exec only carries the bytes: `swiftctl ssh` runs your
-local `ssh` either way, and no key reaches the launcher.
+local `ssh` either way, and no key reaches the launcher. `debug`, `sandbox exec`
+and `sandbox attach` also fall back when the API refuses the user or its server
+is down, so a user who holds only `create pods/exec` can still run them.
 
 ## Exit codes
 

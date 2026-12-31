@@ -507,11 +507,13 @@ webhook:
   # PodDisruptionBudget blocks the eviction until someone moves them.
   evictionNamespaceSelector: {}
 
-# Aggregated API subresources.kubeswift.io: a SwiftGuest's serial console and
-# port-forward for users granted `get swiftguests/console` /
-# `get swiftguests/portforward` in that group (kubeswift-vm-editor has both).
-# swiftctl console, port-forward and ssh use it, so they need no pod exec into
-# the privileged launcher. Served by controller-manager with the webhook's
+# Aggregated API subresources.kubeswift.io: a SwiftGuest's serial console,
+# port-forward and debug report, and commands in a SwiftSandbox, for users
+# granted `get` on `swiftguests/console`, `swiftguests/portforward`,
+# `swiftguests/debug` or `swiftsandboxes/exec` in that group
+# (kubeswift-vm-editor has all four). swiftctl console, port-forward, ssh,
+# debug, and sandbox exec and attach use it, so they need no pod exec into the
+# privileged launcher. Served by controller-manager with the webhook's
 # certificate, so it needs webhook.enabled (and cert-manager); without it,
 # swiftctl falls back to pod exec.
 subresources:
@@ -578,9 +580,9 @@ launcherSAGate:
   # kubeswift-launcher-exec-gate. A namespace already labelled, with any
   # value, is left alone: =disabled opts it out. Off by default: in an
   # enforced namespace nobody but KubeSwift may exec, attach or port-forward
-  # into ANY pod, and swiftctl sandbox exec/attach and swiftctl debug still
-  # use pod exec. Guest console, ssh and port-forward go through
-  # subresources.kubeswift.io and keep working. Grants the controller
+  # into ANY pod, which includes swiftctl debug --shell. The other swiftctl
+  # commands go through subresources.kubeswift.io and keep working, sandbox
+  # exec/attach and debug with swiftctl v0.36 or later. Grants the controller
   # namespaces: patch, held to this one label by
   # kubeswift-controller-namespace-gate.
   labelLauncherNamespaces: false

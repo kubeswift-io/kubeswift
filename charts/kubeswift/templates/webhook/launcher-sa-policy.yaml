@@ -422,7 +422,7 @@ spec:
       messageExpression: >-
         'namespace ' + request.namespace + ' is labelled kubeswift.io/launcher-isolation=enforced: ' +
         request.subResource + ' into its pods is reserved for KubeSwift (it runs privileged VM launchers); ' +
-        'use swiftctl console or the KubeSwift UI'
+        'use swiftctl or the KubeSwift UI'
       reason: Forbidden
 ---
 apiVersion: admissionregistration.k8s.io/v1

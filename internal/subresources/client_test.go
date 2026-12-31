@@ -21,19 +21,19 @@ func TestDialErrors(t *testing.T) {
 		want            string
 		contains        bool
 	}{
-		{"missing guest", "portforward", `swiftguests.swift.kubeswift.io "g" not found`, 404,
+		{"missing guest", "swiftguests/portforward", `swiftguests.swift.kubeswift.io "g" not found`, 404,
 			"SwiftGuest ns/g not found", false},
-		{"forbidden port", "portforward", forbidden, 403,
+		{"forbidden port", "swiftguests/portforward", forbidden, 403,
 			"not authorized to open a port forward to SwiftGuest ns/g (needs get on swiftguests/portforward in subresources.kubeswift.io): ", true},
-		{"forbidden console", "console", forbidden, 403,
+		{"forbidden console", "swiftguests/console", forbidden, 403,
 			"not authorized to open the console of SwiftGuest ns/g (needs get on swiftguests/console", true},
-		{"not running", "portforward", "guest ns/g has no launcher pod (is it running?)", 409,
+		{"not running", "swiftguests/portforward", "guest ns/g has no launcher pod (is it running?)", 409,
 			"guest ns/g has no launcher pod (is it running?)", false},
-		{"text from a v0.32.0 controller that parses as YAML", "portforward", "launcher pod: Pod \"g\" not found", 409,
-			"open portforward of SwiftGuest ns/g: the server refused (is the guest running?)", false},
-		{"server error keeps its text", "portforward", "no route", 503,
+		{"text from a v0.32.0 controller that parses as YAML", "swiftguests/portforward", "launcher pod: Pod \"g\" not found", 409,
+			"open portforward of SwiftGuest ns/g: the server refused (is it running?)", false},
+		{"server error keeps its text", "swiftguests/portforward", "no route", 503,
 			"open portforward of SwiftGuest ns/g: unable to upgrade streaming request: websocket: bad handshake (503 Service Unavailable): no route", false},
-		{"404 that is not about the guest", "portforward", "", 404, "bad handshake (404 Not Found)", true},
+		{"404 that is not about the guest", "swiftguests/portforward", "", 404, "bad handshake (404 Not Found)", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -59,7 +59,7 @@ func TestServerErrorReachesTheClient(t *testing.T) {
 		writeError(w, http.StatusConflict, msg)
 	}))
 	defer srv.Close()
-	if _, err := Dial(context.Background(), &rest.Config{Host: srv.URL}, "ns", "g", "console", nil); err == nil || err.Error() != msg {
+	if _, err := Dial(context.Background(), &rest.Config{Host: srv.URL}, "ns", "g", "swiftguests/console", nil); err == nil || err.Error() != msg {
 		t.Errorf("got %v, want %q", err, msg)
 	}
 }
